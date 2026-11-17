@@ -17,10 +17,10 @@ import torch
 import torch.nn.functional as F  # noqa: N812 — PyTorch ecosystem convention
 from sklearn.metrics import (
     ConfusionMatrixDisplay,
+    RocCurveDisplay,
     confusion_matrix,
     multilabel_confusion_matrix,
     roc_auc_score,
-    roc_curve,
 )
 from torch import nn, optim
 from torch.optim import Optimizer
@@ -306,43 +306,6 @@ def predict_probs(
     return torch.cat(probs).cpu().numpy()
 
 
-def _confusion_counts(cm: np.ndarray) -> list[dict[str, int]]:
-    """
-    Derive the one-vs-rest confusion counts of every class from a full matrix.
-
-    Parameters
-    ----------
-    cm : np.ndarray
-        A ``(K, K)`` confusion matrix over *all* model classes, rows being the
-        true class and columns the predicted one. Built over only the classes
-        present in the data, the rows would no longer be indexed by class.
-
-    Returns
-    -------
-    list of dict
-        One entry per class, in class-index order, with ``samples``, ``tp``,
-        ``tn``, ``fp`` and ``fn``.
-    """
-    cm = np.asarray(cm)
-    total = int(cm.sum())
-    counts = []
-    for k in range(cm.shape[0]):
-        tp = int(cm[k, k])
-        samples = int(cm[k, :].sum())
-        fp = int(cm[:, k].sum()) - tp
-        fn = samples - tp
-        counts.append(
-            {
-                "samples": samples,
-                "tp": tp,
-                "tn": total - tp - fp - fn,
-                "fp": fp,
-                "fn": fn,
-            }
-        )
-    return counts
-
-
 def _rates(tp: int, tn: int, fp: int, fn: int) -> dict[str, float]:
     """
     Derive the usual rates from one set of confusion counts.
@@ -356,9 +319,7 @@ def _rates(tp: int, tn: int, fp: int, fn: int) -> dict[str, float]:
     only reading available per class: a class is either right or wrong for every
     sample, including the ones that belong to another class. For a binary
     problem class 1's is the overall accuracy, and for a multi-label output it is
-    that output's own, which a subset accuracy hides. It is derived here rather
-    than at the two call sites so the single-label and the per-output tables
-    cannot drift apart on it.
+    that output's own, which a subset accuracy hides.
 
     Parameters
     ----------
@@ -414,34 +375,6 @@ def _macro(rates: list[dict[str, float]], key: str) -> float:
         predictions must not drag the average to ``nan`` on its own.
     """
     values = [r[key] for r in rates if not math.isnan(r[key])]
-    return sum(values) / len(values) if values else float("nan")
-
-
-def _macro_auc(class_aucs: list[float], present: np.ndarray) -> float:
-    """
-    Average the one-vs-rest AUCs of the classes present in the data.
-
-    This is the macro-average multiclass AUC, equal to what
-    :func:`sklearn.metrics.roc_auc_score` computes with ``multi_class="ovr"``
-    when every class is present. It is derived here instead so that a class
-    missing from the test split yields a *partial* score, where that call
-    raises: it requires the scores it is given to sum to 1 across their columns,
-    which slicing them down to the present classes breaks.
-
-    Parameters
-    ----------
-    class_aucs : list of float
-        One AUC per class index, ``nan`` where undefined.
-    present : np.ndarray
-        The class indices present in the data.
-
-    Returns
-    -------
-    float
-        The unweighted mean over the present classes, or ``nan`` when none of
-        them has a defined AUC.
-    """
-    values = [class_aucs[int(c)] for c in present if not math.isnan(class_aucs[int(c)])]
     return sum(values) / len(values) if values else float("nan")
 
 
@@ -1392,13 +1325,14 @@ class ModelBase(nn.Module, ABC):
         column, so two runs of the same problem type return the same keys.
 
         A 2-D *labels* array is one column per model output, i.e. a multi-label
-        problem, and is dispatched to :meth:`_evaluate_multi_label`: there is no
-        single class per sample to take an argmax of, so it reports subset and
-        bit accuracy, the Hamming loss and the macro AUC over the outputs, and
-        draws a 2x2 panel per output in place of a K-by-K matrix. Its per-output
-        table has the same columns as the per-class one. The formulation picks
-        that branch rather than the output width, so a two-label problem is not
-        mistaken for a binary one.
+        problem: each output is thresholded on its own, and there is no single
+        class per sample to take an argmax of, so the summary reports subset
+        accuracy (every output of a sample correct), bit accuracy
+        (``1 - hamming_loss``), the Hamming loss and the macro AUC over the
+        outputs, and a 2x2 matrix is drawn per output in place of a K-by-K one.
+        Its per-output table has the same columns as the per-class one. The
+        formulation decides this rather than the output width, so a two-label
+        problem is not mistaken for a binary one.
 
         Parameters
         ----------
@@ -1449,157 +1383,146 @@ class ModelBase(nn.Module, ABC):
             y_true = np.asarray(labels).astype(np.int64)
             y_probs = predict_probs(self, data, batchsize).astype(np.float32)
 
-        # The FORMULATION picks the branch, not the output width. A 2-D target is
-        # one column per output, and every step below - argmax, exact-match
-        # accuracy, a K-by-K confusion matrix, one-vs-rest AUC by index equality -
-        # assumes exactly one true class per sample. Deciding on the width instead
-        # would send a two-label problem down the binary path, which would report
-        # pos/neg as a class balance that does not exist.
-        if y_true.ndim > 1:
-            return self._evaluate_multi_label(
-                out_dir, y_true, y_probs, threshold, class_names
-            )
+        if len(y_true) == 0:
+            raise ValueError("evaluate_model got a test set with no samples.")
 
-        unique_classes = np.unique(y_true)
-        # Determine binary vs. multiclass from model output size, not test labels,
-        # so a 3-class model whose test split happens to have 2 classes still uses
-        # the correct (multiclass) path.
-        n_model_classes = y_probs.shape[1]
-        is_binary = n_model_classes == 2
-
-        if is_binary:
-            # The positive class is the model's second output column, which is
-            # class index 1 because labels are encoded 0..K-1. Reading it as
-            # "the second class present in the test labels" means the same thing
-            # whenever both are, and an IndexError when only one is.
-            y_prob = y_probs[:, 1]
-            y_pred = (y_prob >= threshold).astype(np.int64)
+        # The FORMULATION picks the predictions, not the output width. A 2-D target
+        # is one column per output, each its own binary decision; a 1-D target is
+        # one class per sample. Deciding on the width instead would send a
+        # two-label problem down the binary path, which would report pos/neg as a
+        # class balance that does not exist.
+        multi_label = y_true.ndim > 1
+        n, n_classes = len(y_true), y_probs.shape[1]
+        # Binary vs. multiclass follows the model's output width, not the test
+        # labels, so a 3-class model whose test split holds 2 classes stays
+        # multiclass.
+        binary = not multi_label and n_classes == 2
+        if multi_label:
+            y_pred = (y_probs >= threshold).astype(np.int64)
+            truth = y_true
         else:
-            y_pred = np.argmax(y_probs, axis=1).astype(np.int64)
+            # The positive class of a binary model is output column 1, which is
+            # class index 1 because labels are encoded 0..K-1.
+            y_pred = (
+                (y_probs[:, 1] >= threshold).astype(np.int64)
+                if binary
+                else np.argmax(y_probs, axis=1).astype(np.int64)
+            )
+            truth = (y_true[:, None] == np.arange(n_classes)).astype(np.int64)
 
-        n = len(y_true)
-        accuracy = float((y_pred == y_true).sum()) / n if n > 0 else float("nan")
-        # Over all model classes, not just those present: built over the latter,
-        # rows would no longer be indexed by class and an absent class would
-        # shift every one that follows it.
-        cm = confusion_matrix(y_true, y_pred, labels=np.arange(n_model_classes))
-        per_class = _confusion_counts(cm)
+        # One one-vs-rest 2x2 per class or output, [[tn, fp], [fn, tp]], over all
+        # model classes: built over only those present, rows would no longer be
+        # indexed by class and an absent class would shift every one after it.
+        matrices = multilabel_confusion_matrix(
+            y_true, y_pred, labels=np.arange(n_classes)
+        )
+        per_class = [
+            {
+                "samples": int(tp + fn),
+                "tp": int(tp),
+                "tn": int(tn),
+                "fp": int(fp),
+                "fn": int(fn),
+            }
+            for (tn, fp), (fn, tp) in matrices
+        ]
         class_rates = [_rates(c["tp"], c["tn"], c["fp"], c["fn"]) for c in per_class]
-        # One-vs-rest AUC per class, scored on that class's own probability
-        # column. Averaged over the present classes this is the macro AUC the
-        # multiclass summary reports, and it is also what the OvR curves below
-        # are drawn from, so the number and the picture cannot disagree. A class
-        # absent from the test split, or a split with nothing to separate, has no
-        # AUC and stays nan rather than excluding the rest.
-        class_aucs = [float("nan")] * n_model_classes
-        if len(unique_classes) > 1:
-            for cls in unique_classes:
-                class_aucs[cls] = roc_auc_score(
-                    (y_true == cls).astype(np.int64),
-                    y_probs[:, cls].astype(np.float64),
-                )
 
-        results = {"samples": n}
-        if is_binary:
-            # The class balance, which is what pos/neg mean here. For more than
-            # two classes they would be the counts of class indices 1 and 0 and
-            # read as a binary balance that does not exist, so the per-class
-            # table carries each class's samples instead.
-            results |= {"pos": per_class[1]["samples"], "neg": per_class[0]["samples"]}
-        results["accuracy"] = f"{accuracy:.4f}"
-
-        auc = float("nan")
-        fpr_tpr_per_class = None
-        # Only the AUC needs two classes to exist; every rate below is arithmetic
-        # over the confusion counts and is nan where undefined. So a degenerate
-        # split takes the same branch as any other and reports a nan AUC, which
-        # keeps the returned keys identical to those of any other split of the
-        # same problem type.
-        degenerate = len(unique_classes) < 2
-        if degenerate:
+        # One-vs-rest AUC per column, on that column's own probabilities; the
+        # same values draw the curves, so the number and the picture cannot
+        # disagree. A column that is all one value in the test data (an absent
+        # class, a constant output, a one-class split) has nothing to separate
+        # and stays nan rather than excluding the rest.
+        defined = [j for j in range(n_classes) if np.unique(truth[:, j]).size == 2]
+        class_aucs = np.full(n_classes, np.nan)
+        if defined:
+            class_aucs[defined] = roc_auc_score(
+                truth[:, defined], y_probs[:, defined].astype(np.float64), average=None
+            )
+        values = [float(class_aucs[j]) for j in defined]
+        auc = sum(values) / len(values) if values else float("nan")
+        unit = "outputs" if multi_label else "classes"
+        if not defined:
             logger.warning("AUC undefined: only one class present in test labels.")
-
-        if is_binary:
-            # Class 1 is the positive class; its one-vs-rest counts are the
-            # binary ones, so they come from the same table the CSV reports.
-            tp, tn = per_class[1]["tp"], per_class[1]["tn"]
-            fp, fn = per_class[1]["fp"], per_class[1]["fn"]
-            rates = class_rates[1]
-            sensitivity = rates["sensitivity"]
-            specificity = rates["specificity"]
-            ppv, npv = rates["ppv"], rates["npv"]
-            f1, mcc = rates["f1"], rates["mcc"]
-            if not degenerate:
-                auc = roc_auc_score(y_true, y_prob)
-            results.update(
-                {
-                    "sensitivity": f"{sensitivity:.4f}",
-                    "specificity": f"{specificity:.4f}",
-                    "auc": f"{auc:.4f}",
-                    "f1": f"{f1:.4f}",
-                    "mcc": f"{mcc:.4f}",
-                    "ppv": f"{ppv:.4f}",
-                    "npv": f"{npv:.4f}",
-                    "tp": tp,
-                    "tn": tn,
-                    "fp": fp,
-                    "fn": fn,
-                }
-            )
-        else:
-            partial = not degenerate and len(unique_classes) < n_model_classes
-            if partial:
-                logger.warning(
-                    "Partial AUC (OvR): %d of %d model classes absent from test data.",
-                    n_model_classes - len(unique_classes),
-                    n_model_classes,
-                )
-            if not degenerate:
-                auc = _macro_auc(class_aucs, unique_classes)
-                fpr_tpr_per_class = []
-                for cls in unique_classes:
-                    y_true_bin = (y_true == cls).astype(np.int64)
-                    fpr_cls, tpr_cls, _ = roc_curve(y_true_bin, y_probs[:, cls])
-                    fpr_tpr_per_class.append((fpr_cls, tpr_cls))
-            auc_label = f"{auc:.4f}"
-            if partial:
-                auc_label += (
-                    f" (partial, {len(unique_classes)}/{n_model_classes} classes)"
-                )
-            results["auc"] = auc_label
-            # The binary summary reports the single positive class's rates; the
-            # multiclass one averages them, the per-class table holding the rest.
-            results["macro_f1"] = f"{_macro(class_rates, 'f1'):.4f}"
-            results["macro_mcc"] = f"{_macro(class_rates, 'mcc'):.4f}"
-
-        names = _display_names(class_names, n_model_classes)
-
-        out_dir.mkdir(parents=True, exist_ok=True)
-        if fpr_tpr_per_class is not None:
-            self._plot_roc_multiclass(
-                out_dir,
-                fpr_tpr_per_class,
-                auc,
-                self.epoch_label,
-                class_labels=[names[int(cls)] for cls in unique_classes],
-                n_model_classes=n_model_classes,
-            )
-        elif len(unique_classes) > 1:
-            fpr, tpr, _ = roc_curve(y_true, y_prob)
-            self._plot_roc(out_dir, fpr, tpr, auc, self.epoch_label)
-        else:
-            # Nothing to separate, so there is no curve.
+        elif len(defined) < n_classes:
             logger.warning(
-                "ROC curve not plotted: only one class present in test labels."
+                "Partial AUC (OvR): %d of %d %s have only one class in the test data.",
+                n_classes - len(defined),
+                n_classes,
+                unit,
             )
-        self._plot_confusion_matrix(out_dir, cm, self.epoch_label, display_labels=names)
+        auc_label = f"{auc:.4f}"
+        if 0 < len(defined) < n_classes:
+            # Labelled only where an average was actually taken.
+            auc_label += f" (partial, {len(defined)}/{n_classes} {unit})"
 
-        df = pd.DataFrame([results])
-        results_path = out_dir / f"{self.name}_e{self.epoch_label}_test_results.csv"
-        df.to_csv(results_path, index=False)
+        if multi_label:
+            # None of these is called "accuracy": the key would then name a
+            # different quantity than on the single-label path. The per-output
+            # table carries each output's own accuracy, which a subset accuracy
+            # hides.
+            hamming = float((y_pred != y_true).mean())
+            results = {
+                "samples": n,
+                "outputs": n_classes,
+                "subset_accuracy": f"{(y_pred == y_true).all(axis=1).mean():.4f}",
+                "bit_accuracy": f"{(1 - hamming):.4f}",  # = 1 - hamming_loss
+                "hamming_loss": f"{hamming:.4f}",
+                "auc": auc_label,
+                "macro_f1": f"{_macro(class_rates, 'f1'):.4f}",
+                "macro_mcc": f"{_macro(class_rates, 'mcc'):.4f}",
+            }
+        elif binary:
+            # Class 1 is the positive class, so its one-vs-rest counts and AUC
+            # are the binary ones and come from the table the per-class CSV
+            # reports. pos/neg are the class balance; for more than two classes
+            # they would be the counts of class indices 1 and 0.
+            counts, rates = per_class[1], class_rates[1]
+            results = {
+                "samples": n,
+                "pos": counts["samples"],
+                "neg": per_class[0]["samples"],
+                "accuracy": f"{(y_pred == y_true).mean():.4f}",
+                "sensitivity": f"{rates['sensitivity']:.4f}",
+                "specificity": f"{rates['specificity']:.4f}",
+                "auc": f"{class_aucs[1]:.4f}",
+                "f1": f"{rates['f1']:.4f}",
+                "mcc": f"{rates['mcc']:.4f}",
+                "ppv": f"{rates['ppv']:.4f}",
+                "npv": f"{rates['npv']:.4f}",
+                **{key: counts[key] for key in ("tp", "tn", "fp", "fn")},
+            }
+        else:
+            results = {
+                "samples": n,
+                "accuracy": f"{(y_pred == y_true).mean():.4f}",
+                "auc": auc_label,
+                "macro_f1": f"{_macro(class_rates, 'f1'):.4f}",
+                "macro_mcc": f"{_macro(class_rates, 'mcc'):.4f}",
+            }
+
+        names = _display_names(class_names, n_classes)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        epoch = self.epoch_label
+        # A binary model has one curve, its positive class.
+        curves = [1] if binary and defined else defined
+        if curves:
+            self._plot_roc(out_dir, truth, y_probs, curves, names, auc, binary)
+        else:
+            logger.warning(
+                "ROC curve not plotted: nothing to separate in the test labels."
+            )
+        if multi_label:
+            # A K-by-K matrix is meaningless when a sample can be several classes
+            # at once, so each output gets its own 2x2 matrix instead.
+            self._plot_confusion_matrices(out_dir, matrices, epoch, names)
+        else:
+            cm = confusion_matrix(y_true, y_pred, labels=np.arange(n_classes))
+            self._plot_confusion_matrix(out_dir, cm, epoch, display_labels=names)
+
+        results_path = out_dir / f"{self.name}_e{epoch}_test_results.csv"
+        pd.DataFrame([results]).to_csv(results_path, index=False)
         logger.info("Test set results saved to %s", results_path)
-
-        # The confusion counts, per class, for every problem:
         per_class_rows = [
             {
                 "class": k,
@@ -1608,242 +1531,37 @@ class ModelBase(nn.Module, ABC):
                 **{key: f"{value:.4f}" for key, value in class_rates[k].items()},
                 "auc": f"{class_aucs[k]:.4f}",
             }
-            for k in range(n_model_classes)
+            for k in range(n_classes)
         ]
-        per_class_path = out_dir / f"{self.name}_e{self.epoch_label}_test_per_class.csv"
+        per_class_path = out_dir / f"{self.name}_e{epoch}_test_per_class.csv"
         pd.DataFrame(per_class_rows).to_csv(per_class_path, index=False)
         logger.info("Per-class test results saved to %s", per_class_path)
 
-        if is_binary:
-            counts, rates = per_class[1], class_rates[1]
-            logger.info(
-                "Test results Epoch %s: samples=%d pos=%d neg=%d | acc=%.4f sens=%.4f "
-                "spec=%.4f auc=%.4f f1=%.4f mcc=%.4f | TP=%d TN=%d FP=%d FN=%d",
-                self.epoch_label,
-                n,
-                counts["samples"],
-                per_class[0]["samples"],
-                accuracy,
-                rates["sensitivity"],
-                rates["specificity"],
-                auc,
-                rates["f1"],
-                rates["mcc"],
-                counts["tp"],
-                counts["tn"],
-                counts["fp"],
-                counts["fn"],
-            )
-        else:
-            logger.info(
-                "Test results Epoch %s: samples=%d | acc=%.4f auc=%.4f macro_f1=%.4f "
-                "macro_mcc=%.4f",
-                self.epoch_label,
-                n,
-                accuracy,
-                auc,
-                _macro(class_rates, "f1"),
-                _macro(class_rates, "mcc"),
-            )
-
-        return results
-
-    def _evaluate_multi_label(
-        self,
-        out_dir: Path,
-        y_true: np.ndarray,
-        y_probs: np.ndarray,
-        threshold: float,
-        class_names: Sequence[str] | None,
-    ) -> dict:
-        """
-        Evaluate a per-output (multi-label) model and write its results.
-
-        Each output is an independent binary decision, so there is no single
-        "accuracy": the summary reports **subset accuracy** (every output of a
-        sample correct, the strictest reading and the one the single-label path
-        would have reported), **bit accuracy** (the mean over outputs, i.e.
-        ``1 - hamming_loss``) and the Hamming loss itself. None of them is
-        called ``accuracy``, deliberately: the key would then name a different
-        quantity than it does on the single-label path, and nothing in the
-        number itself would say which. The per-output table does carry a plain
-        ``accuracy``, which there means one output's own one-vs-rest accuracy,
-        exactly as it does per class on the single-label path.
-
-        The per-output counts come from the four tallies directly rather than
-        from :func:`_confusion_counts`, which derives ``tn`` from a full matrix
-        total and is only valid for mutually exclusive classes. :func:`_rates`
-        does transfer unchanged, being pure arithmetic over four scalars, so the
-        two tables report the same columns computed the same way.
-
-        Parameters
-        ----------
-        out_dir : Path
-            Directory for the results files and the figure.
-        y_true : np.ndarray
-            Multi-hot ground truth, shape ``(n_samples, n_outputs)``.
-        y_probs : np.ndarray
-            Independent per-output probabilities, same shape.
-        threshold : float
-            Decision threshold applied to every output.
-        class_names : sequence of str, optional
-            One display name per output, as
-            :func:`~xai4tsc.data.base.class_names` returns them. Outputs are
-            named by index when this is not given.
-
-        Returns
-        -------
-        dict
-            The summary metrics. The per-output table is written to file.
-        """
-        n, n_outputs = y_true.shape
-        y_pred = (y_probs >= threshold).astype(np.int64)
-
-        if n:
-            subset_accuracy = float((y_pred == y_true).all(axis=1).mean())
-            hamming = float((y_pred != y_true).mean())
-        else:
-            subset_accuracy = hamming = float("nan")
-
-        # One 2x2 per output, [[tn, fp], [fn, tp]] - which is also the
-        # orientation ConfusionMatrixDisplay reads, so the same arrays are what
-        # gets plotted. _confusion_counts does not transfer here: it derives
-        # `tn` from a full matrix total, which only holds for mutually
-        # exclusive classes.
-        matrices = (
-            multilabel_confusion_matrix(y_true, y_pred)
-            if n
-            else np.zeros((n_outputs, 2, 2), dtype=int)
-        )
-
-        per_output, output_aucs = [], []
-        for j, matrix in enumerate(matrices):
-            (tn, fp), (fn, tp) = matrix
-            per_output.append(
-                {
-                    "samples": int(tp + fn),
-                    "tp": int(tp),
-                    "tn": int(tn),
-                    "fp": int(fp),
-                    "fn": int(fn),
-                }
-            )
-            # An output that is always present or always absent in the test split
-            # has nothing to separate, so it has no AUC and stays nan rather than
-            # excluding the others from the average.
-            truth = y_true[:, j]
-            if np.unique(truth).size < 2:
-                output_aucs.append(float("nan"))
-            else:
-                output_aucs.append(
-                    roc_auc_score(truth, y_probs[:, j].astype(np.float64))
-                )
-
-        # Each output's own (tp + tn) / n - the figure a subset accuracy hides -
-        # comes from `accuracy` in here, the same place the single-label table
-        # reads it from.
-        output_rates = [_rates(c["tp"], c["tn"], c["fp"], c["fn"]) for c in per_output]
-        names = _display_names(class_names, n_outputs)
-
-        # An output with nothing to separate has no AUC, so the macro average is
-        # over the rest and says so - the same partial reading, and the same
-        # label for it, as a class absent from a single-label test split.
-        defined = [j for j in range(n_outputs) if not math.isnan(output_aucs[j])]
-        auc = _macro_auc(output_aucs, np.arange(n_outputs))
-        if len(defined) < n_outputs:
-            logger.warning(
-                "Partial AUC (OvR): %d of %d outputs have only one class in the "
-                "test data.",
-                n_outputs - len(defined),
-                n_outputs,
-            )
-        auc_label = f"{auc:.4f}"
-        if defined and len(defined) < n_outputs:
-            # Labelled only where an average was actually taken; with no output
-            # left to score it is a plain nan, as a degenerate single-label
-            # split reports.
-            auc_label += f" (partial, {len(defined)}/{n_outputs} outputs)"
-
-        results = {
-            "samples": n,
-            "outputs": n_outputs,
-            "subset_accuracy": f"{subset_accuracy:.4f}",
-            "bit_accuracy": f"{(1 - hamming):.4f}",  # = 1 - hamming_loss
-            "hamming_loss": f"{hamming:.4f}",
-            "auc": auc_label,
-            "macro_f1": f"{_macro(output_rates, 'f1'):.4f}",
-            "macro_mcc": f"{_macro(output_rates, 'mcc'):.4f}",
-        }
-
-        out_dir.mkdir(parents=True, exist_ok=True)
-        if defined:
-            fpr_tpr = [roc_curve(y_true[:, j], y_probs[:, j])[:2] for j in defined]
-            self._plot_roc_multiclass(
-                out_dir,
-                fpr_tpr,
-                auc,
-                self.epoch_label,
-                class_labels=[names[j] for j in defined],
-                n_model_classes=n_outputs,
-            )
-        else:
-            logger.warning(
-                "ROC curve not plotted: no output has both classes in the test labels."
-            )
-        # A K-by-K matrix is meaningless when a sample can be several classes at
-        # once, so each output gets its own 2x2 matrix instead.
-        self._plot_confusion_matrices(out_dir, matrices, self.epoch_label, names)
-
-        results_path = out_dir / f"{self.name}_e{self.epoch_label}_test_results.csv"
-        pd.DataFrame([results]).to_csv(results_path, index=False)
-        logger.info("Test set results saved to %s", results_path)
-
-        per_output_rows = [
-            {
-                "class": j,
-                "name": names[j],
-                **per_output[j],
-                **{key: f"{value:.4f}" for key, value in output_rates[j].items()},
-                "auc": f"{output_aucs[j]:.4f}",
-            }
-            for j in range(n_outputs)
-        ]
-        per_output_path = (
-            out_dir / f"{self.name}_e{self.epoch_label}_test_per_class.csv"
-        )
-        pd.DataFrame(per_output_rows).to_csv(per_output_path, index=False)
-        logger.info("Per-output test results saved to %s", per_output_path)
-
         logger.info(
-            "Test results Epoch %s: samples=%d outputs=%d | subset_acc=%.4f "
-            "bit_acc=%.4f hamming=%.4f auc=%.4f",
-            self.epoch_label,
-            n,
-            n_outputs,
-            subset_accuracy,
-            1 - hamming,
-            hamming,
-            auc,
+            "Test results Epoch %s: %s",
+            epoch,
+            " ".join(f"{key}={value}" for key, value in results.items()),
         )
-        # Logged per output, unlike the single-label path: which output lags is
-        # the diagnostic a subset accuracy hides, and it is why this formulation
-        # exists.
-        for j in range(n_outputs):
-            counts = per_output[j]
-            logger.info(
-                "  output %d (%s): samples=%d acc=%.4f f1=%.4f auc=%.4f "
-                "| TP=%d TN=%d FP=%d FN=%d",
-                j,
-                names[j],
-                counts["samples"],
-                output_rates[j]["accuracy"],
-                output_rates[j]["f1"],
-                output_aucs[j],
-                counts["tp"],
-                counts["tn"],
-                counts["fp"],
-                counts["fn"],
-            )
+        if multi_label:
+            # Which output lags is the diagnostic a subset accuracy hides, and it
+            # is why this formulation exists.
+            for j, (counts, rates) in enumerate(
+                zip(per_class, class_rates, strict=True)
+            ):
+                logger.info(
+                    "  output %d (%s): samples=%d acc=%.4f f1=%.4f auc=%.4f "
+                    "| TP=%d TN=%d FP=%d FN=%d",
+                    j,
+                    names[j],
+                    counts["samples"],
+                    rates["accuracy"],
+                    rates["f1"],
+                    class_aucs[j],
+                    counts["tp"],
+                    counts["tn"],
+                    counts["fp"],
+                    counts["fn"],
+                )
 
         return results
 
@@ -1852,54 +1570,59 @@ class ModelBase(nn.Module, ABC):
     def _plot_roc(
         self,
         save_dir: Path,
-        fpr: np.ndarray | list,
-        tpr: np.ndarray | list,
+        truth: np.ndarray,
+        y_probs: np.ndarray,
+        columns: Sequence[int],
+        names: Sequence[str],
         auc: float,
-        best_epoch: int,
+        binary: bool,
     ) -> None:
-        plt.figure(figsize=(5, 5))
-        plt.plot(fpr, tpr, color="red", lw=2, label=f"ROC (AUC = {auc:.3f})")
-        plt.plot([0, 1], [0, 1], "k--", lw=1)
-        plt.xlim([0.0, 1.0])
-        plt.ylim([0.0, 1.05])
-        plt.xlabel("False Positive Rate (1 - Specificity)")
-        plt.ylabel("True Positive Rate (Sensitivity)")
-        plt.title("Receiver Operating Characteristic")
-        plt.legend(loc="lower right")
-        plt.grid(True, linestyle="--", alpha=0.6)
-        path = save_dir / f"{self.name}_e{best_epoch}_roc.png"
-        plt.savefig(path, dpi=300, bbox_inches="tight")
-        logger.info("ROC curve saved to %s", path)
-        plt.close()
+        """
+        Draw the one-vs-rest ROC curve of every listed column into one figure.
 
-    def _plot_roc_multiclass(
-        self,
-        save_dir: Path,
-        fpr_tpr_per_class: list[tuple],
-        auc: float,
-        best_epoch: int,
-        class_labels: Sequence[str] | None = None,
-        n_model_classes: int | None = None,
-    ) -> None:
+        Parameters
+        ----------
+        save_dir : Path
+            Directory to write the figure to.
+        truth : np.ndarray
+            ``(n_samples, n_classes)`` indicator of the true classes.
+        y_probs : np.ndarray
+            Probabilities, same shape.
+        columns : sequence of int
+            The columns to draw, each with both classes in *truth*.
+        names : sequence of str
+            One display name per column.
+        auc : float
+            The AUC the title reports: the binary AUC or the macro average.
+        binary : bool
+            Whether the single curve is a binary model's positive class.
+        """
         _fig, ax = plt.subplots(figsize=(6, 5))
-        for i, (fpr_cls, tpr_cls) in enumerate(fpr_tpr_per_class):
-            cls = class_labels[i] if class_labels is not None else i
-            ax.plot(fpr_cls, tpr_cls, lw=1.5, label=f"Class {cls}")
-        ax.plot([0, 1], [0, 1], "k--", lw=1)
-        ax.set_xlim([0.0, 1.0])
-        ax.set_ylim([0.0, 1.05])
+        for j in columns:
+            RocCurveDisplay.from_predictions(
+                truth[:, j],
+                y_probs[:, j],
+                name=names[j],
+                ax=ax,
+                plot_chance_level=j == columns[-1],
+            )
+        n_classes = truth.shape[1]
+        if binary:
+            title = f"ROC - AUC = {auc:.3f}"
+        else:
+            title = f"ROC curves (OvR) - macro AUC = {auc:.3f}"
+            if len(columns) < n_classes:
+                title += (
+                    f"\n{len(columns)}/{n_classes} scored, the rest have one class only"
+                )
+        ax.set_title(title, fontsize=10)
         ax.set_xlabel("False Positive Rate")
         ax.set_ylabel("True Positive Rate (Sensitivity)")
-        title = f"ROC Curves (OvR) — macro AUC = {auc:.3f}"
-        n_present = len(fpr_tpr_per_class)
-        if n_model_classes is not None and n_present < n_model_classes:
-            title += f"\n{n_present}/{n_model_classes} classes represented in test set"
-        ax.set_title(title, fontsize=10)
         ax.legend(loc="lower right", fontsize=8)
         ax.grid(True, linestyle="--", alpha=0.6)
-        path = save_dir / f"{self.name}_e{best_epoch}_roc.png"
+        path = save_dir / f"{self.name}_e{self.epoch_label}_roc.png"
         plt.savefig(path, dpi=300, bbox_inches="tight")
-        logger.info("ROC curves saved to %s", path)
+        logger.info("ROC curve saved to %s", path)
         plt.close()
 
     def _plot_confusion_matrix(

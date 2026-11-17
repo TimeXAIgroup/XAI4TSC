@@ -1,5 +1,6 @@
 """Unit tests for model persistence/registry — light torch use, no training."""
 
+import csv
 import json
 import pickle
 from pathlib import Path
@@ -7,12 +8,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import confusion_matrix, roc_auc_score
 from torch import nn
 
 from xai4tsc.models.base import (
     ModelBase,
-    _confusion_counts,
     _macro,
     _rates,
     predict_probs,
@@ -1148,20 +1148,40 @@ def test_class_names_of_the_wrong_length_are_reported_and_ignored(tmp_path, capl
     ]
 
 
+class _Echo(ModelBase):
+    """Returns its input as logits, so a test chooses every prediction."""
+
+    def forward(self, x):
+        return x[:, 0, :]
+
+
 @pytest.mark.unit
-def test_confusion_counts_are_indexed_by_class_not_by_presence():
-    # The full matrix is what makes samples_k mean class k. Built over only the
-    # classes present, an absent class shifts every row after it. (evaluate_model
-    # cannot be driven this way yet: its multiclass AUC rejects a test split that
-    # misses a class, so the guarantee is checked on the helper.)
-    cm = np.array([[3, 1, 0], [2, 4, 0], [0, 0, 0]])  # class 2 absent
+def test_confusion_counts_are_indexed_by_class_not_by_presence(tmp_path):
+    # Built over only the classes present, an absent class would shift every row
+    # after it, and samples_k would no longer mean class k.
+    labels = np.array([0] * 4 + [1] * 6)  # class 2 absent
+    predicted = np.array([0, 0, 0, 1, 0, 0, 1, 1, 1, 1])  # rows 0 then 1
+    logits = 10 * np.eye(3, dtype=np.float32)[predicted][:, None, :]
 
-    counts = _confusion_counts(cm)
+    _Echo().evaluate_model((logits, labels), save_path=tmp_path)
 
+    rows = list(csv.DictReader(next(tmp_path.glob("*_test_per_class.csv")).open()))
+    counts = [
+        {key: int(row[key]) for key in ("samples", "tp", "tn", "fp", "fn")}
+        for row in rows
+    ]
     assert len(counts) == 3
     assert counts[2] == {"samples": 0, "tp": 0, "tn": 10, "fp": 0, "fn": 0}
     assert counts[0] == {"samples": 4, "tp": 3, "tn": 4, "fp": 2, "fn": 1}
     assert all(c["tp"] + c["tn"] + c["fp"] + c["fn"] == 10 for c in counts)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("label_shape", [(0,), (0, 3)], ids=["single", "multi"])
+def test_an_empty_test_set_raises(tmp_path, label_shape):
+    empty = (np.zeros((0, 1, 3), dtype=np.float32), np.zeros(label_shape, dtype=int))
+    with pytest.raises(ValueError, match="test set with no samples"):
+        _Echo().evaluate_model(empty, save_path=tmp_path)
 
 
 @pytest.mark.unit
@@ -1322,6 +1342,29 @@ def test_the_multiclass_auc_is_sklearns_ovr_macro(tmp_path):
         labels=np.arange(3),
     )
     assert results["auc"] == f"{expected:.4f}"
+
+
+@pytest.mark.unit
+def test_the_binary_summary_matches_sklearn(tmp_path):
+    # The binary summary is class 1's row of the shared per-class tables. Class
+    # 0's row has the same AUC but tp/tn and fp/fn swapped, so the counts are
+    # what catch a wrong row.
+    data = np.random.default_rng(6).standard_normal((20, 1, 32)).astype("float32")
+    labels = np.array([0, 1] * 10)
+    model = FCN(in_channels=1, num_classes=2)
+
+    results = model.evaluate_model((data, labels), batchsize=20, save_path=tmp_path)
+
+    prob = predict_probs(model, data)[:, 1]
+    tn, fp, fn, tp = confusion_matrix(labels, prob >= 0.5).ravel()
+    assert results["auc"] == f"{roc_auc_score(labels, prob):.4f}"
+    assert (results["tp"], results["tn"], results["fp"], results["fn"]) == (
+        tp,
+        tn,
+        fp,
+        fn,
+    )
+    assert results["sensitivity"] == f"{tp / (tp + fn):.4f}"
 
 
 @pytest.mark.unit

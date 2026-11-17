@@ -56,11 +56,11 @@ def split_dataset(ucr_dataset_path):
     """
     Return ``(splits, encoder)`` for GunPoint with fixed parameters.
 
-    Caches split files to ``cache_root/splits/GunPoint_tr0.8_v0.1_s42_label/``
+    Caches split files to ``cache_root/splits/GunPoint_tr0.8_v0.1_s42_label_npy/``
     so the expensive split is done at most once per test cache.
     """
     cache = _cache_root()
-    split_cache = cache / "splits" / "GunPoint_tr0.8_v0.1_s42_label"
+    split_cache = cache / "splits" / "GunPoint_tr0.8_v0.1_s42_label_npy"
 
     ds = LocalDataset(ucr_dataset_path, name="GunPoint")
 

@@ -255,6 +255,43 @@ def test_load_saved_splits_missing_dir_raises(tmp_path):
         ds.load_saved_splits(tmp_path / "nonexistent", encoder=LabelEncoder())
 
 
+@pytest.mark.unit
+def test_nested_regions_round_trip_through_the_split_cache(tmp_path):
+    data, labels = _make_data(20)
+    ds = _Dummy(data, labels)
+    splits, _ = ds.split(train_split=0.5, val_split=0.0, random_state=0)
+    regions = {"ground_truth": [{"pos": 3, "len": 4, "classes": [1], "freqs": [2.5]}]}
+    ds._splits = [(x, y, [regions] * len(x)) for x, y, _ in splits]
+    ds.save_splits(tmp_path)
+
+    loaded, _ = _Dummy(data, labels).load_saved_splits(
+        tmp_path / "splits", encoder=LabelEncoder()
+    )
+
+    assert loaded[1][2].to_dict("records") == [regions] * len(loaded[1][0])
+
+
+@pytest.mark.unit
+def test_old_split_layout_fails_naming_the_expected_files(tmp_path):
+    np.save(tmp_path / "train_data.npy", np.zeros((2, 1, 4)))
+    np.save(tmp_path / "test_data.npy", np.zeros((2, 1, 4)))
+    (tmp_path / "train_labels.json").write_text('[{"label": 0}, {"label": 1}]')
+    data, labels = _make_data(4)
+    with pytest.raises(FileNotFoundError, match=r"train_x\.npy, train_y\.npy"):
+        _Dummy(data, labels).load_saved_splits(tmp_path, encoder=LabelEncoder())
+
+
+@pytest.mark.unit
+def test_metadata_with_a_wrong_record_count_raises(tmp_path):
+    for split in ("train", "test"):
+        np.save(tmp_path / f"{split}_x.npy", np.zeros((3, 1, 4)))
+        np.save(tmp_path / f"{split}_y.npy", np.array([0, 1, 0]))
+    (tmp_path / "metadata.json").write_text('{"test": [{"a": 1}, {"a": 2}]}')
+    data, labels = _make_data(4)
+    with pytest.raises(ValueError, match="2 'test' records for 3 rows"):
+        _Dummy(data, labels).load_saved_splits(tmp_path, encoder=LabelEncoder())
+
+
 # ── load_json ─────────────────────────────────────────────────────────────────
 
 
@@ -1063,17 +1100,15 @@ def test_loads_a_saved_presplit_layout(tmp_path):
     ds = SynthMultilabelFreqDataset()
     cache = tmp_path
     combos = [[0, 0, 0], [1, 0, 1], [0, 1, 0], [1, 1, 1]]
+    region = {"channel": 0, "freq": 7}
+    metadata = {}
     for split, n in [("train", 4), ("test", 2), ("val", 2)]:
-        np.save(cache / f"{split}_data.npy", np.zeros((n, 1, 16), dtype=np.float32))
-        (cache / f"{split}_labels.json").write_text(
-            json.dumps([{"label": combos[i % len(combos)]} for i in range(n)])
-        )
-        region = {"channel": 0, "freq": 7}
-        (cache / f"{split}_metadata.json").write_text(
-            json.dumps(
-                [{"ground_truth": [region], "non_discriminative": []} for _ in range(n)]
-            )
-        )
+        np.save(cache / f"{split}_x.npy", np.zeros((n, 1, 16), dtype=np.float32))
+        np.save(cache / f"{split}_y.npy", np.array([combos[i % 4] for i in range(n)]))
+        metadata[split] = [
+            {"ground_truth": [region], "non_discriminative": []} for _ in range(n)
+        ]
+    (cache / "metadata.json").write_text(json.dumps(metadata))
     splits, encoder = ds.load_saved_splits(cache, encoder=PowersetLabelEncoder())
     assert len(splits) == 3
     assert splits[0][0].shape == (4, 1, 16)
@@ -1091,8 +1126,7 @@ def test_synthetic_split_round_trip_preserves_metadata_and_classes(tmp_path):
         train_split=0.75, val_split=0.0, encoder=PowersetLabelEncoder(), stratify=False
     )
     ds.save_splits(tmp_path)
-    # Separate metadata.json is written, not embedded in labels.json.
-    assert (tmp_path / "splits" / "train_metadata.json").exists()
+    assert (tmp_path / "splits" / "metadata.json").exists()
 
     ds2 = _SynthStub()
     splits2, encoder2 = ds2.load_saved_splits(

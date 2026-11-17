@@ -356,7 +356,8 @@ class LocalDataset(DatasetBase):
     Load a single-file dataset from a local directory.
 
     The directory must contain one ``data*.npy`` file and one ``label*.json``
-    file (unsplit layout).  For pre-split local data, use
+    file (unsplit layout).  For pre-split local data (``train_x.npy``,
+    ``train_y.npy``, ``test_x.npy``, ...), use
     :meth:`~xai4tsc.data.DatasetBase.load_saved_splits` directly.
 
     """

@@ -1,6 +1,7 @@
 """``DatasetBase`` ABC: splitting, label encoding, saving, loading pre-split data."""
 
 import inspect
+import json
 import logging
 import math
 from abc import ABC, abstractmethod
@@ -15,7 +16,6 @@ from sklearn.preprocessing import LabelEncoder
 from .._domains import Domain
 from .._random import DEFAULT_SEED, resolve_rng
 from ..utils.utils import _check_option
-from .data_loaders import load_json, load_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,9 @@ SampleStrategy = Literal["random", "first", "last", "stratified"]
 
 SeriesPosition = Literal["first", "last"]
 """Which end of a long series :class:`DatasetBase` keeps under ``max_series_length``."""
+
+_SPLIT_NAMES = ("train", "test", "val")
+"""Split order of :meth:`DatasetBase.split` and the stored file prefixes."""
 
 Layout = Literal["bct", "btc"]
 """Axis order of a stored array, read by :func:`_ensure_bct`."""
@@ -894,7 +897,12 @@ class DatasetBase(ABC):
 
     def save_splits(self, save_path: Path | str) -> None:
         """
-        Save the current splits to *save_path/splits/* as ``.npy`` + ``.json`` files.
+        Save the current splits to *save_path/splits/*.
+
+        Each split is stored as ``{split}_x.npy`` (data) and ``{split}_y.npy``
+        (decoded labels) for ``train``, ``test`` and, when present, ``val``.
+        Metadata goes to one ``metadata.json`` mapping each split name to its
+        records. :meth:`load_saved_splits` reads exactly this layout.
 
         Parameters
         ----------
@@ -908,43 +916,34 @@ class DatasetBase(ABC):
         """
         if self._splits is None:
             raise RuntimeError("No splits to save. Call split() first.")
-        splits = self._splits
         splits_dir = Path(save_path) / "splits"
         splits_dir.mkdir(parents=True, exist_ok=True)
 
-        data_splits = {"train_data": splits[0][0], "test_data": splits[1][0]}
-        split_names = ["train", "test"]
-        if len(splits) > 2:
-            data_splits["val_data"] = splits[2][0]
-            split_names.append("val")
-
-        for name, arr in data_splits.items():
-            np.save(splits_dir / (name + ".npy"), arr)
-
-        for split, name in zip(splits, split_names, strict=True):
-            labels_arr = split[1]
+        metadata_out = {}
+        for name, split in zip(_SPLIT_NAMES, self._splits, strict=False):
+            x, y = split[0], split[1]
             metadata = split[2] if len(split) > 2 else None
-            if np.ndim(labels_arr) > 1:
+            if np.ndim(y) > 1:
                 # A 2-D target is one column per model output, which for a
                 # multi-hot encoding already *is* the stored label row.
                 # decode_labels cannot help: it indexes classes_, and these are
                 # indicator columns rather than indices. Persisting the rows is
                 # also what a reload re-fits on, so the class set round-trips.
-                decoded = np.asarray(labels_arr)
+                decoded = np.asarray(y)
             else:
-                decoded = decode_labels(self._encoder, labels_arr)
-            if np.ndim(decoded) > 1:  # multi-hot rows
-                label_col = [row.tolist() for row in decoded]
-            else:
-                label_col = decoded
-            pd.DataFrame({"label": label_col}).to_json(
-                splits_dir / (name + "_labels.json"), orient="records"
-            )
-            # Metadata goes in its own file (one record per sample, same order).
+                decoded = decode_labels(self._encoder, y)
+            if decoded.dtype == object:
+                # LabelEncoder keeps object classes_; a plain array saves without
+                # pickle, and a str label stays a str.
+                decoded = np.array(decoded.tolist())
+            np.save(splits_dir / f"{name}_x.npy", x, allow_pickle=False)
+            np.save(splits_dir / f"{name}_y.npy", decoded, allow_pickle=False)
             if metadata is not None:
-                pd.DataFrame.from_records(metadata).to_json(
-                    splits_dir / (name + "_metadata.json"), orient="records"
-                )
+                # pandas turns numpy scalars and NaN into plain JSON values.
+                records = pd.DataFrame.from_records(metadata).to_json(orient="records")
+                metadata_out[name] = json.loads(records)
+        if metadata_out:
+            (splits_dir / "metadata.json").write_text(json.dumps(metadata_out))
 
         logger.info("Splits saved to %s", splits_dir)
 
@@ -954,8 +953,12 @@ class DatasetBase(ABC):
         """
         Load pre-split files from *directory*.
 
-        Looks for ``train*.npy``, ``test*.npy``, ``val*.npy`` (optional) and
-        matching ``*.json`` label files.
+        Reads the layout :meth:`save_splits` writes: ``train_x.npy``,
+        ``train_y.npy``, ``test_x.npy``, ``test_y.npy``, optionally ``val_x.npy``
+        and ``val_y.npy``, and an optional ``metadata.json`` mapping each split
+        name to a list of per-sample records. Arrays are loaded with
+        ``allow_pickle=False``, so labels have to be plain numeric or string
+        arrays.
 
         Parameters
         ----------
@@ -971,85 +974,59 @@ class DatasetBase(ABC):
         -------
         tuple[list, encoder]
             ``(splits, fitted_encoder)``.
+
+        Raises
+        ------
+        ValueError
+            If *directory* is not a directory, or ``metadata.json`` holds a
+            different number of records for a split than it has rows.
+        FileNotFoundError
+            If a train or test file is missing, or only one of the two ``val``
+            files is present.
         """
         directory = Path(directory)
         if not directory.is_dir():
             raise ValueError(f"Not a directory: {directory}")
 
-        npy_files = sorted(directory.glob("*.npy"))
-        json_files = sorted(directory.glob("*.json"))
-        # Labels and (optional) separate metadata files are both *.json.
-        label_files = [f for f in json_files if "metadata" not in f.stem]
-        meta_files = [f for f in json_files if "metadata" in f.stem]
-
-        x_train = x_test = x_val = None
-        y_train = y_test = y_val = None
-        metadata_train = metadata_test = metadata_val = None
-
-        for f in npy_files:
-            if "train" in f.stem:
-                x_train = np.load(f)
-            elif "test" in f.stem:
-                x_test = np.load(f)
-            elif "val" in f.stem:
-                x_val = np.load(f)
-
-        for f in label_files:  # labels (+ embedded metadata columns, legacy layout)
-            if "train" in f.stem:
-                y_train, metadata_train = load_json(f)
-            elif "test" in f.stem:
-                y_test, metadata_test = load_json(f)
-            elif "val" in f.stem:
-                y_val, metadata_val = load_json(f)
-
-        for f in meta_files:  # separate metadata.json overrides any embedded columns
-            if "train" in f.stem:
-                metadata_train = load_metadata(f)
-            elif "test" in f.stem:
-                metadata_test = load_metadata(f)
-            elif "val" in f.stem:
-                metadata_val = load_metadata(f)
-
-        if any(s is None for s in [x_train, x_test, y_train, y_test]):
-            raise ValueError(
-                f"Could not find train and test split files in: {directory}"
-            )
-
-        # Labels may be scalars (single-label) or multi-hot lists; normalise to
-        # arrays (1-D for scalars, 2-D for multi-hot).
-        y_train = np.array(y_train.tolist())
-        y_test = np.array(y_test.tolist())
-        if y_val is not None:
-            y_val = np.array(y_val.tolist())
+        names = list(_SPLIT_NAMES)
+        if not any((directory / f"val_{part}.npy").exists() for part in "xy"):
+            names.remove("val")
+        for name in names:
+            for part in "xy":
+                if not (directory / f"{name}_{part}.npy").exists():
+                    raise FileNotFoundError(
+                        f"Missing {name}_{part}.npy in {directory}. A split folder "
+                        "holds train_x.npy, train_y.npy, test_x.npy, test_y.npy, "
+                        "optionally val_x.npy and val_y.npy, and an optional "
+                        "metadata.json."
+                    )
+        xs = [np.load(directory / f"{n}_x.npy", allow_pickle=False) for n in names]
+        ys = [np.load(directory / f"{n}_y.npy", allow_pickle=False) for n in names]
+        meta_file = directory / "metadata.json"
+        stored = json.loads(meta_file.read_text()) if meta_file.exists() else {}
+        metadata = [
+            pd.DataFrame.from_records(stored[n]) if stored.get(n) else None
+            for n in names
+        ]
+        # Records map to rows by position, so a count mismatch would shift them.
+        for name, x, m in zip(names, xs, metadata, strict=True):
+            if m is not None and len(m) != len(x):
+                raise ValueError(
+                    f"metadata.json holds {len(m)} '{name}' records for "
+                    f"{len(x)} rows of {name}_x.npy in {directory}."
+                )
 
         encoder = _resolve_encoder(encoder)
-        present = [a for a in [y_train, y_test, y_val] if a is not None]
         # Stacking follows the stored label layout, not the encoder: rows stay rows
         # (multi-hot) and scalars stay scalars.
-        all_labels = (
-            np.vstack(present) if present[0].ndim == 2 else np.concatenate(present)
-        )
-        encoder.fit(all_labels)
+        encoder.fit(np.vstack(ys) if ys[0].ndim == 2 else np.concatenate(ys))
         logger.info("Label classes (index -> name): %s", _class_name_map(encoder))
 
         # Same target contract as _split_dataset.
-        y_train = _encoded_targets(encoder, y_train)
-        y_test = _encoded_targets(encoder, y_test)
-        if y_val is not None:
-            y_val = _encoded_targets(encoder, y_val)
-
-        if x_val is not None and y_val is not None:
-            splits = [
-                (x_train, y_train, metadata_train),
-                (x_test, y_test, metadata_test),
-                (x_val, y_val, metadata_val),
-            ]
-        else:
-            splits = [
-                (x_train, y_train, metadata_train),
-                (x_test, y_test, metadata_test),
-            ]
-
+        splits = [
+            (x, _encoded_targets(encoder, y), m)
+            for x, y, m in zip(xs, ys, metadata, strict=True)
+        ]
         self._splits = splits
         self._encoder = encoder
         return splits, encoder

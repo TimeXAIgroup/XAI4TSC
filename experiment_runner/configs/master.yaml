@@ -131,7 +131,9 @@ data_config:
     - dataset: "my_recording"   # 'path' switches to LocalDataset instead of UcrUeaDataset
       path: ./data/my_recording
       layout: "bct"         # state the axis order: Batch x Channel x Timesteps
-      is_presplit: false    # true = the folder already holds train/test splits
+      is_presplit: false    # true = the folder already holds train/test splits:
+                            #   train_x.npy, train_y.npy, test_x.npy, test_y.npy,
+                            #   optionally val_x.npy, val_y.npy and metadata.json
 
     - dataset: "UEA"        # reserved keyword: all 33 UEA multivariate datasets
                             #   ("UCR" expands to all 128 univariate ones)

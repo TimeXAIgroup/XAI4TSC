@@ -107,7 +107,8 @@ data_config:
                                   # UCR/UEA (no validation split, so early stopping monitors training
                                   # loss), or the other published splits of dataset that ship one.
                                   # A dataset with no splits of its own (a local `path`) fails
-                                  # with an error.
+                                  # with an error. max_samples still applies, as a subset of
+                                  # these splits (see max_samples).
     skip_dataset: false     # skip the dataset entirely (no split, train, explain, or evaluate)
     skip_models: false      # split only; skip train, explain, and evaluate
     skip_explainers: false  # split and train only; skip explain and evaluate
@@ -116,8 +117,12 @@ data_config:
                             # (the package calls this pad_series, as its errors name it)
     allow_imputation: false # replace NaN values with the per-channel mean before splitting
                             # (the package calls this impute_missing)
-    max_samples: null       # subsample to at most N samples; prevents OOM on large datasets (e.g. InsectWingbeat)
-    sample_strategy: "random"  # subset selection: "random" | "first" | "last" | "stratified"
+    max_samples: null       # subsample to at most N samples in total; prevents OOM on large datasets
+                            # (e.g. InsectWingbeat). With use_predefined_splits, each predefined
+                            # split keeps its proportional share of N.
+    sample_strategy: "random"  # subset selection: "random" | "first" | "last" | "stratified",
+                               # applied within each predefined split; "stratified" counts a
+                               # multi-hot label row as one class
     max_series_length: null # truncate each series to at most T timesteps; reduces memory for long-series datasets
     series_position: "first"   # which end to retain when truncating: "first" (start) | "last" (end)
   datasets:                 # REQUIRED. List of {dataset: <name>, ...} entries.

@@ -289,6 +289,33 @@ class MultiHotLabelEncoder:
         return np.asarray(rows, dtype=np.int64)
 
 
+def _largest_remainder(counts: np.ndarray, k: int) -> np.ndarray:
+    """
+    Split *k* over groups of the given sizes in proportion, summing to exactly *k*.
+
+    Whole shares first, then one extra to each of the largest fractions. A group
+    only gains one when its share has a fraction, so it never gets more than its
+    size (for ``k <= counts.sum()``).
+
+    Parameters
+    ----------
+    counts : np.ndarray
+        Size of each group.
+    k : int
+        Total to distribute.
+
+    Returns
+    -------
+    np.ndarray
+        Integer share per group.
+    """
+    share = np.asarray(counts) * k / np.sum(counts)
+    per_group = np.floor(share).astype(int)
+    order = np.argsort(per_group - share, kind="stable")
+    per_group[order[: k - per_group.sum()]] += 1
+    return per_group
+
+
 def _resolve_encoder(encoder: object | None) -> object:
     """
     Return the label encoder to use, defaulting to scikit-learn's.
@@ -653,12 +680,17 @@ class DatasetBase(ABC):
         Parameters
         ----------
         max_samples : int | None
-            If set, the dataset is subsampled to at most this many samples
-            before splitting.  Strategy is controlled by *sample_strategy*.
+            If set, at most this many samples are kept in total, across all
+            splits.  Without a predefined partition the pool is subsampled
+            before splitting; with one (``use_predefined_splits``) each part
+            keeps its proportional share, so the result is a subset of the
+            defined partition.  Strategy is controlled by *sample_strategy*.
         sample_strategy : str
             How to select the subset when *max_samples* is active:
             ``"random"`` (default), ``"first"``, ``"last"``, or
-            ``"stratified"`` (proportional per-class draw).
+            ``"stratified"`` (proportional per-class draw; a multi-hot row
+            counts as one class).  Applied within each part of a predefined
+            partition.
         max_series_length : int | None
             If set, each time series is truncated to at most this many
             timesteps.  Which end is kept is controlled by *series_position*.
@@ -698,11 +730,29 @@ class DatasetBase(ABC):
     # ── Restriction helpers ───────────────────────────────────────────────────
 
     def _select_sample_idx(
-        self, n: int, labels_arr: np.ndarray, rng: np.random.Generator
+        self, labels_arr: np.ndarray, k: int, rng: np.random.Generator
     ) -> np.ndarray:
-        """Return a sorted index array for sample restriction."""
-        k = getattr(self, "_max_samples", None)
-        if k is None or n <= k:
+        """
+        Return the sorted indices of *k* rows chosen by ``sample_strategy``.
+
+        Parameters
+        ----------
+        labels_arr : np.ndarray
+            Labels of the rows to choose from: scalars, or multi-hot rows, where
+            ``"stratified"`` treats each distinct row as one class.
+        k : int
+            Number of rows to keep.
+        rng : np.random.Generator
+            Stream for the ``"random"`` and ``"stratified"`` draws.
+
+        Returns
+        -------
+        np.ndarray
+            Sorted row indices, all of them when *k* is not smaller.
+        """
+        labels_arr = np.asarray(labels_arr)
+        n = len(labels_arr)
+        if n <= k:
             return np.arange(n)
         strategy = getattr(self, "_sample_strategy", "random")
         if strategy == "first":
@@ -714,23 +764,60 @@ class DatasetBase(ABC):
             idx.sort()
             return idx
         if strategy == "stratified":
-            classes, counts = np.unique(labels_arr, return_counts=True)
-            # Largest remainder: whole shares first, then one extra row each to the
-            # largest fractions. A class only gains a row when its share has a
-            # fraction, so it never asks for more rows than it has.
-            share = counts * k / n
-            per_class = np.floor(share).astype(int)
-            order = np.argsort(per_class - share, kind="stable")
-            per_class[order[: k - per_class.sum()]] += 1
+            # A multi-hot row is one class, as in the synthetic partition's key;
+            # unique over the values would mix rows and over-draw.
+            axis = {"axis": 0} if labels_arr.ndim > 1 else {}
+            _, inverse, counts = np.unique(
+                labels_arr, return_inverse=True, return_counts=True, **axis
+            )
+            inverse = inverse.ravel()
             parts = [
-                rng.choice(np.where(labels_arr == c)[0], size=int(m), replace=False)
-                for c, m in zip(classes, per_class, strict=True)
+                rng.choice(np.flatnonzero(inverse == c), size=int(m), replace=False)
+                for c, m in enumerate(_largest_remainder(counts, k))
                 if m > 0
             ]
             idx = np.concatenate(parts)
             idx.sort()
             return idx
         raise ValueError(f"Unknown sample_strategy: '{strategy}'")
+
+    def _select_max_samples(
+        self, part_labels: list[np.ndarray], rng: np.random.Generator
+    ) -> list[np.ndarray]:
+        """
+        Choose at most ``max_samples`` rows in total across the given parts.
+
+        The total is spread over the parts in proportion to their sizes, so a
+        predefined partition keeps its ratios and the result is a subset of it.
+        ``sample_strategy`` then picks each part's rows within that part. A pool
+        that is not partitioned yet is one part.
+
+        Parameters
+        ----------
+        part_labels : list of np.ndarray
+            Labels of each part, e.g. ``[train, test]`` of an archive.
+        rng : np.random.Generator
+            Stream for the selection.
+
+        Returns
+        -------
+        list of np.ndarray
+            Sorted row indices into each part, in the order of *part_labels*.
+        """
+        sizes = np.array([len(y) for y in part_labels])
+        n, k = int(sizes.sum()), getattr(self, "_max_samples", None)
+        if k is None or n <= k:
+            return [np.arange(size) for size in sizes]
+        logger.info(
+            "Subsampling dataset from %d to %d samples (strategy: %s).",
+            n,
+            k,
+            getattr(self, "_sample_strategy", "random"),
+        )
+        return [
+            self._select_sample_idx(y, int(m), rng)
+            for y, m in zip(part_labels, _largest_remainder(sizes, k), strict=True)
+        ]
 
     def _restrict_samples(
         self,
@@ -763,16 +850,9 @@ class DatasetBase(ABC):
         tuple
             ``(data, labels, metadata)``, restricted and still index-aligned.
         """
-        n = data.shape[0]
-        idx = self._select_sample_idx(n, labels, rng)
-        if len(idx) == n:
+        (idx,) = self._select_max_samples([labels], rng)
+        if len(idx) == len(labels):
             return data, labels, metadata
-        logger.info(
-            "Subsampling dataset from %d to %d samples (strategy: %s).",
-            n,
-            len(idx),
-            getattr(self, "_sample_strategy", "random"),
-        )
         restricted = (
             metadata.iloc[idx].reset_index(drop=True) if metadata is not None else None
         )

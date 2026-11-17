@@ -37,8 +37,8 @@ def get_dataset_cache_dir(cache_path: Path | None) -> Path | None:
     return cache_path / "datasets"
 
 
-SPLIT_CACHE_FORMAT = 2
-"""Bumped when the stored split files change, so old folders are never read."""
+SPLIT_CACHE_FORMAT = 3
+"""Bumped when the stored split files, or the rows a key selects, change."""
 
 
 def get_split_cache_path(

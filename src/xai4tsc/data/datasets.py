@@ -105,8 +105,10 @@ class UcrUeaDataset(DatasetBase):
             of the longest series before returning.  If ``False`` (default), a
             :class:`ValueError` is raised for variable-length data.
         max_samples : int | None
-            Subsample to at most this many samples before padding.  Prevents OOM
-            on very large datasets.  See :class:`DatasetBase` for details.
+            Subsample to at most this many samples in total before padding.
+            Prevents OOM on very large datasets.  Under
+            ``use_predefined_splits`` the TRAIN and TEST files keep shares in
+            their proportions.  See :class:`DatasetBase` for details.
         sample_strategy : str
             How to select the subset: ``"random"``, ``"first"``, ``"last"``, or
             ``"stratified"``.  See :class:`DatasetBase` for details.
@@ -127,21 +129,21 @@ class UcrUeaDataset(DatasetBase):
         self.download = download
         self.pad_series = pad_series
 
-    def _load_archive(self, split: str | None, rng: np.random.Generator) -> tuple:
+    def _read_archive(self, split: str | None) -> tuple:
         """
-        Load, restrict and, for variable-length data, pad one archive read.
+        Read one archive file, or both pooled, without restricting it.
 
         Parameters
         ----------
         split : str or None
             ``"TRAIN"``, ``"TEST"``, or ``None`` for both files pooled.
-        rng : np.random.Generator
-            Generator used for sample restriction.
 
         Returns
         -------
-        tuple[np.ndarray, np.ndarray]
-            ``(data, labels)`` with shape ``(n, C, T)`` and ``(n,)``.
+        tuple
+            ``(cases, labels)``: *cases* is a ``(n, C, T)`` array, or for
+            variable-length data a list of ``(T_i, C)`` frames, still unpadded so
+            the rows can be restricted before padding.
 
         Raises
         ------
@@ -167,8 +169,9 @@ class UcrUeaDataset(DatasetBase):
                     "and download=False."
                 )
 
-        part = split or "full"
-        logger.info("Loading UCR/UEA dataset '%s' (%s) via sktime…", self.name, part)
+        logger.info(
+            "Loading UCR/UEA dataset '%s' (%s) via sktime…", self.name, split or "full"
+        )
         kwargs = {"name": self.name, "split": split, "return_X_y": True}
         try:
             data, labels = load_UCR_UEA_dataset(
@@ -187,10 +190,36 @@ class UcrUeaDataset(DatasetBase):
             # Leave the except block first: its traceback holds sktime's parsed
             # data, which would otherwise stay alive through the second read.
             data = None
-        if data is not None:
-            labels_arr = np.asarray(labels)
-            data, labels_arr, _ = self._restrict_samples(data, labels_arr, None, rng)
-            data = self._restrict_length_numpy(data)
+        if data is None:
+            data, labels = load_UCR_UEA_dataset(
+                **kwargs, return_type="df-list", extract_path=extract_path
+            )
+        return data, np.asarray(labels)
+
+    def _finish_archive(
+        self, cases: np.ndarray | list, labels: np.ndarray, idx: np.ndarray, part: str
+    ) -> tuple:
+        """
+        Keep the rows *idx* of one read, truncate them and pad variable lengths.
+
+        Parameters
+        ----------
+        cases : np.ndarray or list
+            What :meth:`_read_archive` returned.
+        labels : np.ndarray
+            Labels of all rows of *cases*.
+        idx : np.ndarray
+            Rows to keep, from :meth:`~DatasetBase._select_max_samples`.
+        part : str
+            Name of the read, for the log.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            ``(data, labels)`` with shape ``(n, C, T)`` and ``(n,)``.
+        """
+        if isinstance(cases, np.ndarray):
+            data = self._restrict_length_numpy(cases[idx])
         else:
             logger.info(
                 "Dataset '%s' (%s) has variable-length series; zero-padding to "
@@ -198,29 +227,16 @@ class UcrUeaDataset(DatasetBase):
                 self.name,
                 part,
             )
-            frames, labels = load_UCR_UEA_dataset(
-                **kwargs, return_type="df-list", extract_path=extract_path
-            )
-            labels_arr = np.asarray(labels)
-            # Restrict the list before padding, so padding cannot run out of memory.
-            idx = self._select_sample_idx(len(frames), labels_arr, rng)
-            if len(idx) < len(frames):
-                logger.info(
-                    "Subsampling dataset from %d to %d samples (strategy: %s).",
-                    len(frames),
-                    len(idx),
-                    self._sample_strategy,
-                )
-            labels_arr = labels_arr[idx]
+            # Restricted before padding, so padding cannot run out of memory.
             # Each frame is (T_i, C); transpose to (C, T_i).
-            cases = [frames[i].to_numpy().T for i in idx]
+            arrays = [cases[i].to_numpy().T for i in idx]
             t = self._max_series_length
             if t is not None:
                 last = self._series_position == "last"
-                cases = [case[:, -t:] if last else case[:, :t] for case in cases]
-            data = _pad_variable_length(cases)
+                arrays = [a[:, -t:] if last else a[:, :t] for a in arrays]
+            data = _pad_variable_length(arrays)
         logger.info("Loaded '%s' (%s): %d samples", self.name, part, len(data))
-        return data, labels_arr
+        return data, labels[idx]
 
     def load(self) -> tuple:
         """
@@ -233,7 +249,9 @@ class UcrUeaDataset(DatasetBase):
         split cache.
         """
         rng = resolve_rng(DEFAULT_SEED, self._split_rng)
-        data, labels_arr = self._load_archive(None, rng)
+        cases, labels = self._read_archive(None)
+        (idx,) = self._select_max_samples([labels], rng)
+        data, labels_arr = self._finish_archive(cases, labels, idx, "full")
         return data, pd.Series(labels_arr), None
 
     def split(
@@ -252,7 +270,10 @@ class UcrUeaDataset(DatasetBase):
 
         When *use_predefined_splits* is ``True``, loads the official
         ``_TRAIN.ts`` and ``_TEST.ts`` files directly and ignores
-        ``train_split``, ``val_split``, and ``stratify``.  No validation set
+        ``train_split``, ``val_split``, and ``stratify``.  ``max_samples`` is
+        then the total over both files, each keeping its proportional share
+        (``sample_strategy`` applies within each file), so the rows are a
+        subset of the official partition.  No validation set
         is produced, and passing a non-default value for any of the three is
         reported rather than silently dropped.  It defaults to ``False``
         because the archive partition has no validation split, so selecting it
@@ -276,8 +297,11 @@ class UcrUeaDataset(DatasetBase):
         self._report_ignored_split_args(train_split, val_split, stratify)
 
         rng = resolve_rng(random_state, rng)
-        data_train, labels_train = self._load_archive("TRAIN", rng)
-        data_test, labels_test = self._load_archive("TEST", rng)
+        train, test = self._read_archive("TRAIN"), self._read_archive("TEST")
+        # max_samples is the total; each file keeps its proportional share.
+        idx_train, idx_test = self._select_max_samples([train[1], test[1]], rng)
+        data_train, labels_train = self._finish_archive(*train, idx_train, "TRAIN")
+        data_test, labels_test = self._finish_archive(*test, idx_test, "TEST")
 
         # Imputed per file, before the common-length pad adds zeros.
         data_train = _handle_missing(data_train, impute_missing, "TRAIN split")
@@ -955,7 +979,10 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
             reported once.
         random_state : int or None
             Seeds the sample restriction only. The partition uses the dataset's
-            own ``seed``.
+            own ``seed``. Under *use_predefined_splits*, ``max_samples`` is the
+            total over the partition's parts, each keeping its proportional share
+            (``sample_strategy`` applies within each part), so the rows are a
+            subset of the published partition.
         encoder : object, optional
             An sklearn-style target encoder.
             :class:`~xai4tsc.data.base.MultiHotLabelEncoder` (one output per
@@ -1010,11 +1037,20 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
             self._split_rng = None
 
         labels = np.asarray(labels)
-        data, labels, metadata = self._restrict_samples(data, labels, metadata, rng)
-        data = self._restrict_length_numpy(data)
+        # Partition first, then keep max_samples in total, each part its share:
+        # the rows stay a subset of the published partition.
+        parts = self._partition(labels)
+        keep = self._select_max_samples([labels[p] for p in parts], rng)
+        rows = np.concatenate([p[i] for p, i in zip(parts, keep, strict=True)])
+        data, labels = self._restrict_length_numpy(data[rows]), labels[rows]
+        if metadata is not None:
+            metadata = metadata.iloc[rows].reset_index(drop=True)
+        bounds = np.cumsum([len(i) for i in keep])[:-1]
 
         encoder, targets = _fit_label_encoder(labels, encoder)
-        splits = _assemble_splits(data, targets, metadata, self._partition(labels))
+        splits = _assemble_splits(
+            data, targets, metadata, np.split(np.arange(len(rows)), bounds)
+        )
         splits = [(x, y, self._scope_metadata(m, encoder)) for x, y, m in splits]
         names = ("Training", "Test", "Validation")
         for name, (x, _, _) in zip(names, splits, strict=True):

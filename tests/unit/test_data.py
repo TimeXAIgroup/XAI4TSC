@@ -979,7 +979,7 @@ def test_predefined_splits_raise_on_nan_unless_imputing(monkeypatch):
         "TEST": (np.ones((2, 1, 5)), np.array(["a", "b"])),
     }
     ds = UcrUeaDataset("GunPoint")
-    monkeypatch.setattr(ds, "_load_archive", lambda split, rng: parts[split])
+    monkeypatch.setattr(ds, "_read_archive", lambda split: parts[split])
 
     with pytest.raises(ValueError, match="TRAIN split contains 1 NaN"):
         ds.split(use_predefined_splits=True)
@@ -992,12 +992,63 @@ def test_stratified_sample_restriction_spreads_the_remainder():
     # Ten classes of five, 25 requested: each share is 2.5. Rounding gave every
     # class 2 and the last one 7 of its 5 rows, which crashed.
     labels = np.repeat(np.arange(10), 5)
-    ds = UcrUeaDataset("GunPoint", max_samples=25, sample_strategy="stratified")
-    idx = ds._select_sample_idx(len(labels), labels, np.random.default_rng(0))
+    ds = UcrUeaDataset("GunPoint", sample_strategy="stratified")
+    idx = ds._select_sample_idx(labels, 25, np.random.default_rng(0))
     assert len(idx) == len(set(idx)) == 25
     np.testing.assert_array_equal(
         np.bincount(labels[idx], minlength=10), [3] * 5 + [2] * 5
     )
+
+
+@pytest.mark.unit
+def test_stratified_restriction_counts_a_multi_hot_row_as_one_class():
+    labels = np.array([[0, 0, 1], [1, 0, 1], [0, 1, 0], [1, 1, 1]] * 10)
+    ds = UcrUeaDataset("GunPoint", sample_strategy="stratified")
+    idx = ds._select_sample_idx(labels, 12, np.random.default_rng(0))
+    assert len(idx) == len(set(idx)) == 12
+    _, counts = np.unique(labels[idx], axis=0, return_counts=True)
+    assert counts.tolist() == [3, 3, 3, 3]
+
+
+@pytest.mark.unit
+def test_predefined_max_samples_is_the_total_shared_by_the_archive_files(
+    monkeypatch,
+):
+    # GunPoint's shape: 50 TRAIN, 150 TEST. 40 in total keeps the 1:3 ratio.
+    parts = {
+        "TRAIN": (np.zeros((50, 1, 5)), np.array(["a", "b"] * 25)),
+        "TEST": (np.ones((150, 1, 5)), np.array(["a", "b"] * 75)),
+    }
+    ds = UcrUeaDataset("GunPoint", max_samples=40)
+    monkeypatch.setattr(ds, "_read_archive", lambda split: parts[split])
+    splits, _ = ds.split(use_predefined_splits=True, val_split=0.0)
+    assert [len(x) for x, _, _ in splits] == [10, 30]
+    assert splits[0][0].max() == 0 and splits[1][0].min() == 1
+
+
+@pytest.mark.unit
+def test_synthetic_max_samples_is_a_subset_of_the_published_partition():
+    full = SynthMultilabelFreqDataset(
+        num_samples_per_pattern=8, sample_length=32, frequency_window_length=8
+    )
+    restricted = SynthMultilabelFreqDataset(
+        num_samples_per_pattern=8,
+        sample_length=32,
+        frequency_window_length=8,
+        max_samples=16,
+    )
+    kwargs = {"train_split": 0.7, "val_split": 0.15, "encoder": PowersetLabelEncoder()}
+    full_splits, _ = full.split(**kwargs)
+    small_splits, _ = restricted.split(**kwargs)
+
+    sizes = [len(x) for x, _, _ in full_splits]
+    assert sum(len(x) for x, _, _ in small_splits) == 16
+    for (fx, _, _), (sx, _, _), size in zip(
+        full_splits, small_splits, sizes, strict=True
+    ):
+        assert abs(len(sx) - 16 * size / sum(sizes)) < 1
+        rows = {r.tobytes() for r in fx}
+        assert all(r.tobytes() in rows for r in sx)
 
 
 @pytest.mark.unit

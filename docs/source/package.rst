@@ -48,7 +48,7 @@ and from its submodule (e.g. ``from xai4tsc.models import load_model``).
 ==========================================================  ===============================================================
 Function                                                     Purpose
 ==========================================================  ===============================================================
-:func:`~xai4tsc.models.models.load_model`                   Reload a model from a checkpoint (or build one by registry name).
+:func:`~xai4tsc.models.models.load_model`                   Reload a model from a checkpoint.
 :func:`~xai4tsc.xai.explain.generate_explanation`           Produce an :class:`~xai4tsc.xai.Explanation` for chosen samples.
 :func:`~xai4tsc.evaluation.evaluate.evaluate`               Score an explanation with an evaluator.
 ==========================================================  ===============================================================
@@ -83,38 +83,35 @@ alone. The methods that write
 :meth:`~xai4tsc.models.base.ModelBase.evaluate_model`) raise rather than guess a
 destination, so nothing lands in the working directory by accident.
 
-To **reload** a model, use :func:`~xai4tsc.models.models.load_model`. It resolves
-the class the weights belong to and reads the constructor arguments back out of
-the ``config.json`` written beside the checkpoint, so the architecture does not
-have to be restated:
+To **reload** a model, use :func:`~xai4tsc.models.models.load_model` with the
+checkpoint and the class. It reads the constructor arguments back out of the
+``<checkpoint>_config.json`` written beside the checkpoint, so the architecture
+does not have to be restated, and raises if the checkpoint was written by
+another class:
 
 .. code-block:: python
 
    model = load_model(
-       {"model": "FCN", "model_ckpt_path": "results/run_1/FCN_epoch_12.pt"},
+       "results/run_1/FCN_epoch_12.pt",
+       xai4tsc.FCN,
        device="cpu",
        save_path="results/run_1",
    )
 
-``load_model`` can also build a new model from a registry name, which is the
-route the YAML-driven experiment runner takes. From Python the constructor is
-the more direct one. For a class that is not in ``MODELS`` and has no config
-entry, load the weights yourself:
+Pass an instance instead of the class to load the weights into a model you have
+built yourself, which is the way to load a checkpoint without a config file:
 
 .. code-block:: python
 
-   model = MyCNN(in_channels=1, num_classes=2).configure(device="cpu")
-   model.load_state_dict(
-       torch.load(path, weights_only=True, map_location="cpu")
-   )
+   model = load_model(path, MyCNN(in_channels=1, num_classes=2))
 
 Built-in components
 ~~~~~~~~~~~~~~~~~~~~~
 
 These are the concrete classes you select at runtime — by **registry key** in a
-YAML config or in the package API (``load_model``), or, for explainers and metrics,
-by constructing the class and passing the instance to ``generate_explanation`` or
-``evaluate``. The class is where its parameters and behaviour are
+YAML config, or in the package API by constructing the class and passing it (or
+the instance) to ``load_model``, ``generate_explanation`` or ``evaluate``. The
+class is where its parameters and behaviour are
 documented. A custom component is a subclass of the matching base class,
 passed as an instance; the experiment runner loads one from a source file
 named by an entry's ``class_name`` and ``class_path``.

@@ -16,7 +16,6 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from xai4tsc.utils.plot import RelType
-from xai4tsc.utils.utils import merge_dicts
 from xai4tsc.xai.base import GradientExplainer
 from xai4tsc.xai.wrappers import SignExplainer
 
@@ -32,6 +31,7 @@ from .lookups import (
     build_optimizer,
     load_external_components,
 )
+from .utils import merge_dicts
 
 logger = logging.getLogger("xai4tsc.runner.config")
 
@@ -322,7 +322,7 @@ def _resolve_entries(config: dict) -> None:
 
     Modifies *config* in place. This is the one place the per-entry merge
     happens; the four component lists are walked here because the merge cannot be
-    expressed as a single top-level one. :func:`~xai4tsc.utils.utils.merge_dicts`
+    expressed as a single top-level one. :func:`~experiment_runner.utils.merge_dicts`
     descends into dict values and treats a list as an opaque leaf - the same
     reason a user's list replaces master's catalogue wholesale - so nothing can
     push ``<section>.default_settings`` into the elements of its sibling list
@@ -330,7 +330,7 @@ def _resolve_entries(config: dict) -> None:
     there is no single block to merge from: ``train_split`` has no business in a
     model entry.
 
-    :func:`~xai4tsc.utils.utils.merge_dicts` returns a fresh copy, so no entry
+    :func:`~experiment_runner.utils.merge_dicts` returns a fresh copy, so no entry
     shares an inherited ``samples`` or ``hyperparams`` dict with the defaults
     block or its siblings, and the raw config is not mutated.
 

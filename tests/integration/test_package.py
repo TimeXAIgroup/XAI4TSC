@@ -10,7 +10,7 @@ from xai4tsc.data.datasets import LocalDataset
 from xai4tsc.evaluation import QuantusEvaluator, evaluate
 from xai4tsc.evaluation.frequency_evaluate import FrequencyEvaluator
 from xai4tsc.evaluation.timefrequency_perturbation import TimeFrequencyEvaluator
-from xai4tsc.models.models import load_model
+from xai4tsc.models.models import MODELS
 from xai4tsc.utils import FourierTransform, STFTransform
 from xai4tsc.xai import is_multi_target
 from xai4tsc.xai.explain import EXPLAINERS, generate_explanation
@@ -18,6 +18,12 @@ from xai4tsc.xai.feature_attribution import (
     IntegratedGradientsExplainer,
     OcclusionExplainer,
 )
+
+
+def _build(config, device="cpu", save_path=None):
+    """Construct the model *config* names, the way the runner does."""
+    model = MODELS[config["model"].lower()](**config["init_params"])
+    return model.configure(device=device, save_path=save_path)
 
 
 @pytest.mark.integration
@@ -46,7 +52,7 @@ def test_model_trains_and_predicts(split_dataset, tmp_path):
     train_data, train_labels = splits[0][0], splits[0][1]
     test_data, test_labels = splits[1][0], splits[1][1]
 
-    model = load_model(
+    model = _build(
         {"model": "FCN", "init_params": {"in_channels": 1, "num_classes": 2}},
         device="cpu",
         save_path=tmp_path,
@@ -73,7 +79,7 @@ def test_lstm_trains_predicts_and_is_attributable(split_dataset, tmp_path):
     train_data, train_labels = splits[0][0], splits[0][1]
     test_data, test_labels = splits[1][0], splits[1][1]
 
-    model = load_model(
+    model = _build(
         {
             "model": "LSTM",
             "init_params": {
@@ -118,7 +124,7 @@ def test_patchtst_trains_predicts_and_is_attributable(split_dataset, tmp_path):
     train_data, train_labels = splits[0][0], splits[0][1]
     test_data, test_labels = splits[1][0], splits[1][1]
 
-    model = load_model(
+    model = _build(
         {
             "model": "PatchTST",
             "init_params": {
@@ -166,7 +172,7 @@ def test_xlstm_trains_predicts_and_is_attributable(split_dataset, tmp_path):
     train_data, train_labels = splits[0][0], splits[0][1]
     test_data, test_labels = splits[1][0], splits[1][1]
 
-    model = load_model(
+    model = _build(
         {
             "model": "XLSTM",
             "init_params": {
@@ -642,7 +648,7 @@ def test_model_learns_separable_task(config, tmp_path):
     """Each model fits a trivially separable synthetic task (it actually learns)."""
     torch.manual_seed(0)
     data, labels = _make_separable_task()
-    model = load_model(
+    model = _build(
         {
             "model": config["model"],
             "init_params": {

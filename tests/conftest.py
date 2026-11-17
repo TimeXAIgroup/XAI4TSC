@@ -8,7 +8,7 @@ import pytest
 from sklearn.preprocessing import LabelEncoder
 
 from xai4tsc.data.datasets import LocalDataset, UcrUeaDataset
-from xai4tsc.models.models import load_model
+from xai4tsc.models.models import FCN
 
 logger = logging.getLogger(__name__)
 
@@ -93,11 +93,9 @@ def trained_model(split_dataset, tmp_path_factory):
     train_data, train_labels = splits[0][0], splits[0][1]
 
     save_path = tmp_path_factory.mktemp("trained_model")
-    model_config = {
-        "model": "FCN",
-        "init_params": {"in_channels": 1, "num_classes": 2},
-    }
-    model = load_model(model_config, device="cpu", save_path=save_path)
+    model = FCN(in_channels=1, num_classes=2).configure(
+        device="cpu", save_path=save_path
+    )
     model.train_model(
         train_data,
         train_labels,

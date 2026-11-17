@@ -6,16 +6,13 @@ import torch
 from torch import nn, optim
 
 from xai4tsc.models.base import _batch_accuracy_counts, _batches, _target_tensor
-from xai4tsc.models.models import load_model
+from xai4tsc.models.models import FCN
 
 _TINY_FCN = {
-    "model": "FCN",
-    "init_params": {
-        "in_channels": 1,
-        "num_classes": 2,
-        "filters": [4, 8, 4],
-        "kernel_sizes": [7, 5, 3],
-    },
+    "in_channels": 1,
+    "num_classes": 2,
+    "filters": [4, 8, 4],
+    "kernel_sizes": [7, 5, 3],
 }
 _HP = {"epochs": 2, "batchsize": 8, "patience": 5, "save_best": False}
 
@@ -31,11 +28,8 @@ def _batch(n_classes=2, multi_label=False):
 
 
 def _model(tmp_path, n_classes=2):
-    config = {
-        **_TINY_FCN,
-        "init_params": {**_TINY_FCN["init_params"], "num_classes": n_classes},
-    }
-    return load_model(config, device="cpu", save_path=tmp_path)
+    model = FCN(**{**_TINY_FCN, "num_classes": n_classes})
+    return model.configure(device="cpu", save_path=tmp_path)
 
 
 # ── the target dtype follows the rank ─────────────────────────────────────────
@@ -249,7 +243,7 @@ def test_validation_loss_is_the_mean_per_sample_over_a_short_last_batch(tmp_path
 def _trained_state(tmp_path, device, data_on_device):
     data, labels = _batch()
     torch.manual_seed(0)
-    model = load_model(_TINY_FCN, device=device, save_path=tmp_path / str(device))
+    model = FCN(**_TINY_FCN).configure(device=device, save_path=tmp_path / str(device))
     model.train_model(
         data,
         labels,

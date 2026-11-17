@@ -6,7 +6,7 @@ Submodules:
 - :mod:`~xai4tsc.utils.plot` — relevance and perturbation-curve plotting.
 - :mod:`~xai4tsc.utils.fourier_transforms` — the ``DomainTransform`` family
   (Fourier / rFFT / STFT).
-- :mod:`~xai4tsc.utils.utils` — :func:`dict_to_args`, :func:`merge_dicts`,
+- :mod:`~xai4tsc.utils.utils` — :func:`dict_to_args`,
   :func:`rescale_array`, :func:`load_class_from_path`.
 - :mod:`~xai4tsc.utils.animation` — GIF animation of perturbation sweeps.
 - :mod:`~xai4tsc.utils.perturbation` — shared perturbation functions.
@@ -30,7 +30,7 @@ from .plot import (
     plot_relevance_f,
     plot_relevance_tf,
 )
-from .utils import dict_to_args, load_class_from_path, merge_dicts, rescale_array
+from .utils import dict_to_args, load_class_from_path, rescale_array
 
 __all__ = [
     "DEFAULT_SEED",
@@ -41,7 +41,6 @@ __all__ = [
     "derive_seed",
     "dict_to_args",
     "load_class_from_path",
-    "merge_dicts",
     "plot_perturbation_curve",
     "plot_relevance",
     "plot_relevance_f",

@@ -280,13 +280,13 @@ train_config:
     #     hidden_size: 64
 
     # EXAMPLE - evaluate a pre-trained checkpoint without retraining it. Omit 'train'
-    #   (or set it false) and point 'model_ckpt_path' at a .pt file: either a
-    #   <Model>_epoch_<N>.pt from an earlier run, or a model_dict.pt written by
-    #   xai4tsc.models.save_model(). The <checkpoint>_config.json beside it (e.g.
-    #   FCN_epoch_10_config.json) records the model name, the resolved init_params and
-    #   the epoch reached, so init_params need not be restated; values from that file
-    #   win over this config, because the weights only fit the architecture they were
-    #   trained with.
+    #   (or set it false) and point 'model_ckpt_path' at a <Model>_epoch_<N>.pt from
+    #   an earlier run. The <checkpoint>_config.json beside it (e.g.
+    #   FCN_epoch_10_config.json) records the model class, the resolved init_params
+    #   and the epoch reached, so init_params need not be restated; an init_params
+    #   value that contradicts that file raises, because the weights only fit the
+    #   architecture they were trained with. Without that file the model is built
+    #   from this entry's init_params.
     # - model: FCN
     #   model_ckpt_path: ./results/my_experiment/ECG200/FCN/FCN_epoch_10.pt
     #   train: false

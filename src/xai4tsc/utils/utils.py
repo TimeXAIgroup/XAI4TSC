@@ -1,6 +1,5 @@
-"""Low-level utilities: ``dict_to_args``, ``merge_dicts``, and ``rescale_array``."""
+"""Low-level utilities: ``dict_to_args`` and ``rescale_array``."""
 
-import copy
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -59,36 +58,6 @@ def dict_to_args(dict_to_filter: dict, func: FunctionType) -> dict:
         if filter_key in dict_to_filter
     }
     return filtered_dict
-
-
-def merge_dicts(prio: dict, base: dict) -> dict:
-    """
-    Recursively merge two dictionaries where the values of prio take precedence.
-
-    Neither input is modified, and the result shares no objects with them. Two
-    dicts under one key are merged recursively; any other value in *prio*,
-    including ``None``, replaces the one in *base*. Keys keep *prio*'s order,
-    followed by the keys only *base* has.
-
-    Parameters
-    ----------
-    prio : dict
-        Dictionary whose values have higher priority.
-    base : dict
-        Dictionary whose values are used when a key is absent from prio.
-
-    Returns
-    -------
-    dict
-        A new merged dictionary containing all keys.
-    """
-    merged = copy.deepcopy(prio)
-    for key, value in base.items():
-        if key not in merged:
-            merged[key] = copy.deepcopy(value)
-        elif isinstance(value, dict) and isinstance(merged[key], dict):
-            merged[key] = merge_dicts(merged[key], value)
-    return merged
 
 
 def load_class_from_path(path: str | Path, class_name: str) -> type:

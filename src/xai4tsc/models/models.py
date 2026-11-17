@@ -11,208 +11,8 @@ import torch.nn.functional as F  # noqa: N812 — PyTorch ecosystem convention
 from torch import nn
 
 from ..models.base import ModelBase, OutputActivation
-from ..utils.utils import dict_to_args, load_class_from_path, merge_dicts
 
 logger = logging.getLogger(__name__)
-
-
-def save_model(
-    model: nn.Module,
-    ckpt: dict | None = None,
-    optim_state_dict: dict | None = None,
-    save_path: Path | str | None = None,
-) -> None:
-    """
-    Save model weights, optional checkpoint information, and optimizer state.
-
-    Parameters
-    ----------
-    model : nn.Module
-        Model to save.
-    ckpt : dict, optional
-        Optional additional checkpoint information (epoch, loss, etc.),
-        by default None
-    optim_state_dict : dict, optional
-        Optional optimizer state to save, by default None
-    save_path : Path or str, optional
-        Path to save to, by default None
-
-    Raises
-    ------
-    ValueError
-        If no path is supplied.
-    """
-    if save_path is None:
-        raise ValueError("No path supplied for saving the model!")
-    save_path = Path(save_path) if isinstance(save_path, str) else save_path
-    # Save the model
-    torch.save(
-        {
-            "model_state_dict": model.state_dict(),
-            "model_class": model.__class__.__name__,
-        },
-        save_path / "model_dict.pt",
-    )
-    logger.info("Saved the models state dict to %s", save_path / "model_dict.pt")
-
-    # Save the optimizer state dict if supplied
-    if optim_state_dict is not None:
-        torch.save({"optim": optim_state_dict}, save_path / "optim_dict.pt")
-        logger.info("Saved the optimizer state dict to %s", save_path / "optim_dict.pt")
-
-    # Save checkpoint information, named after the checkpoint it describes so the
-    # pairing is unambiguous (model_dict.pt -> model_dict_config.json).
-    if ckpt is None:
-        logger.warning("Saved a model dictionary without checkpoint information!")
-    cfg_path = ModelBase.config_path_for(save_path / "model_dict.pt")
-    with open(cfg_path, "w") as f:
-        json.dump(ckpt, f)
-    logger.info("Saved the model configuration to %s", cfg_path)
-
-
-def load_ext_model(
-    model_name: str,
-    class_name: str,
-    model_path: Path | str,
-    model_params: dict | None = None,
-) -> ModelBase:
-    """
-    Load an external model class and instantiate a model.
-
-    Executes arbitrary Python from *model_path* via
-    :func:`~xai4tsc.utils.utils.load_class_from_path`, so the caller is
-    responsible for the consent that function describes.
-
-    Parameters
-    ----------
-    model_name : str
-        Name of the model.
-    class_name : str
-        Model class name to retrieve from the source file.
-    model_path : Path | str
-        Path to the source file containing the class definition.
-    model_params : dict, optional
-        Parameters to instantiate the model, by default None
-
-    Returns
-    -------
-    ModelBase
-        Instantiated model with operational attributes set.
-    """
-    user_model_class = load_class_from_path(model_path, class_name)
-    filtered_params = (
-        dict_to_args(model_params, user_model_class) if model_params else {}
-    )
-    model = user_model_class(**(filtered_params or {}))
-    model.name = model_name
-    # An external class is not obliged to call _record_init_params, so fall back
-    # to the parameters supplied here.  A class that does record its own arguments
-    # captured them more completely, so that record wins.
-    if not model._init_params:
-        model._init_params = filtered_params
-    return model
-
-
-def _drop_none(cfg: dict) -> dict:
-    """Return *cfg* without keys whose value is ``None``, recursively."""
-    cleaned = {}
-    for key, value in cfg.items():
-        if value is None:
-            continue
-        cleaned[key] = _drop_none(value) if isinstance(value, dict) else value
-    return cleaned
-
-
-def _read_checkpoint_config(checkpoint_path: Path) -> tuple[dict, Path | None]:
-    """
-    Read the config file belonging to *checkpoint_path*.
-
-    Prefers ``<stem>_config.json`` beside the checkpoint and falls back to a
-    directory-level ``config.json``, the name earlier versions wrote.
-
-    Parameters
-    ----------
-    checkpoint_path : Path
-        Path to the ``.pt`` checkpoint.
-
-    Returns
-    -------
-    tuple[dict, Path or None]
-        The config mapping with ``None`` values dropped, and the file it came
-        from, or ``({}, None)`` when no config file exists.
-    """
-    candidates = [
-        ModelBase.config_path_for(checkpoint_path),
-        checkpoint_path.with_name("config.json"),  # legacy, pre-per-checkpoint
-    ]
-    for cfg_path in candidates:
-        if not cfg_path.is_file():
-            continue
-        try:
-            with open(cfg_path) as f:
-                loaded = json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("Ignoring unreadable config %s: %s", cfg_path, exc)
-            continue
-        if isinstance(loaded, dict):
-            return _drop_none(loaded), cfg_path
-        logger.warning("Ignoring %s: expected a JSON object.", cfg_path)
-    return {}, None
-
-
-def _log_config_merge(loaded_cfg: dict, cfg_path: Path, model_config: dict) -> None:
-    """
-    Report what a checkpoint's config file contributed, and what it overrode.
-
-    The file takes precedence over the supplied config, so a silent merge would
-    let the architecture actually used differ from the one the user is reading.
-
-    Parameters
-    ----------
-    loaded_cfg : dict
-        Config read from *cfg_path*, already stripped of ``None`` values.
-    cfg_path : Path
-        File the config was read from.
-    model_config : dict
-        Config supplied by the caller, which *loaded_cfg* overrides.
-    """
-    supplied = []
-    for key, value in loaded_cfg.items():
-        if isinstance(value, dict) and value:
-            supplied.append(f"{key} ({', '.join(value)})")
-        else:
-            supplied.append(f"{key}={value}")
-    logger.info(
-        "%s supplied: %s; these take precedence.", cfg_path.name, ", ".join(supplied)
-    )
-    logger.debug("Full config read from %s: %s", cfg_path, loaded_cfg)
-
-    # Flag only genuine conflicts: a value the caller set that the file changes.
-    for key, value in loaded_cfg.items():
-        if key not in model_config:
-            continue
-        given = model_config[key]
-        if isinstance(value, dict) and isinstance(given, dict):
-            for sub, sub_value in value.items():
-                if sub in given and given[sub] is not None and given[sub] != sub_value:
-                    logger.warning(
-                        "%s overrides configured %s.%s: %s -> %s (the weights only "
-                        "fit the architecture they were trained with).",
-                        cfg_path.name,
-                        key,
-                        sub,
-                        given[sub],
-                        sub_value,
-                    )
-        elif given is not None and given != value:
-            logger.warning(
-                "%s overrides configured %s: %s -> %s (the weights only fit the "
-                "architecture they were trained with).",
-                cfg_path.name,
-                key,
-                given,
-                value,
-            )
 
 
 def _epoch_from_filename(checkpoint_path: Path) -> int | None:
@@ -221,227 +21,139 @@ def _epoch_from_filename(checkpoint_path: Path) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _build_from_class(
-    model_class: type,
-    state_dict: dict,
-    model_params: dict | None,
-    name: str,
-    device: str | torch.device,
-    save_path: str | Path | None,
-) -> ModelBase:
-    """Instantiate *model_class*, load *state_dict* into it, and set attributes."""
-    filtered_params = dict_to_args(model_params, model_class) if model_params else {}
-    model = model_class(**(filtered_params or {}))
-    model.load_state_dict(state_dict)
-    return model.configure(device=device, save_path=save_path, name=name)
-
-
 def load_model(
-    model_config: dict, device: str = "cpu", save_path: str | Path | None = None
+    checkpoint: str | Path,
+    model: type[ModelBase] | ModelBase,
+    *,
+    device: str | torch.device = "cpu",
+    save_path: str | Path | None = None,
 ) -> ModelBase:
     """
-    Reload a saved model, or build one named by a config dict.
+    Reload a model from a ``<Model>_epoch_<N>.pt`` checkpoint.
 
-    Looks for a ``.pt`` checkpoint path or a Python class path in
-    *model_config* and returns a ready-to-use :class:`ModelBase` instance.
-
-    Resolves the class the weights and reads the constructor arguments back out
-    of the ``config.json`` beside them.  Building a *new* model from a registry
-    name is the fallback, for a caller that has a config dict rather than a
-    class.  From Python, construct the class and call
-    :meth:`~xai4tsc.models.base.ModelBase.configure` instead:
-    ``FCN(in_channels=1, num_classes=2).configure(device="cpu",save_path=out)``,
-    which takes plain values rather than a config dict.
-
-    A ``.pt`` checkpoint may be either the self-describing dict written by
-    :func:`save_model` (carrying ``model_class``) or a bare state dict as
-    written by :meth:`~xai4tsc.models.base.ModelBase.save_model` - the form of
-    the ``<Model>_epoch_<N>.pt`` files training writes.  The class to
-    build is resolved in order from the checkpoint's own ``model_class``, the
-    ``model`` registry name, and finally ``class_name`` / ``class_path``.  A
-    ``config.json`` beside the checkpoint is merged in and takes precedence, so
-    the architecture the weights belong to need not be restated in
-    *model_config*.
+    The checkpoint is the bare state dict training writes, with the
+    ``<stem>_config.json`` file beside it that records the constructor arguments.
+    Pass the class to rebuild the architecture from that file, or an instance
+    to load the weights into it.  To build a new, untrained model, call the
+    constructor and :meth:`~xai4tsc.models.base.ModelBase.configure` instead.
 
     Parameters
     ----------
-    model_config : dict
-        Model configuration dict.  Recognised keys: ``model`` (registry name),
-        ``model_ckpt_path`` (.pt checkpoint), ``class_name`` / ``class_path``
-        (dynamic class loading from an external source file), ``init_params``.
-    device : str, optional
+    checkpoint : str or Path
+        The ``.pt`` checkpoint.
+    model : type[ModelBase] or ModelBase
+        A class, built from the config file's ``init_params``, or an instance
+        that receives the weights.  The config file needs to exist only for a
+        class.
+    device : str or torch.device, optional
         Device on which to load the model, by default ``"cpu"``.
     save_path : str or Path, optional
-        Directory used for saving checkpoints during training.  Passed through
-        to the model instance as ``model.save_path``.
+        Directory used for saving checkpoints during training.
 
     Returns
     -------
     ModelBase
-        The model instance with ``name``, ``device``, ``save_path``, and
-        ``_init_params`` set.
+        The model with its weights loaded, ``device`` and ``save_path`` set, and
+        :attr:`~xai4tsc.models.base.ModelBase.best_epoch` read from the config
+        file or the file name.
 
     Raises
     ------
     FileNotFoundError
-        If ``model_ckpt_path`` names a ``.pt`` file that does not exist.
+        If *checkpoint* does not exist.
     ValueError
-        If no class can be resolved for a supplied checkpoint, or if neither a
-        checkpoint path nor a registered ``model`` name is given.  The message
-        names whichever of the two is missing.  Also raised for a checkpoint that
-        is not a ``.pt`` file.
+        If *checkpoint* is not a ``.pt`` file, is a wrapped ``model_dict.pt``
+        from an earlier version, has only a directory-level ``config.json``
+        beside it, was written by another class than *model*, or has no config
+        file while *model* is a class.
     pickle.UnpicklingError
         If the checkpoint holds anything but tensors and plain containers.
         Weights are loaded with ``weights_only=True``, so a checkpoint cannot run
         code on load.
     """
-    model = None
-    if "model_ckpt_path" in model_config:
-        # A checkpoint is supplied
-        path = Path(model_config["model_ckpt_path"]).absolute()
-        format = path.suffix
-        if format != ".pt":
-            raise ValueError(
-                f"Unsupported checkpoint format '{format}' for '{path}': only .pt "
-                "checkpoints can be loaded."
-            )
-        else:
-            if not path.is_file():
-                siblings = (
-                    sorted(f.name for f in path.parent.glob("*.pt"))
-                    if path.parent.is_dir()
-                    else []
-                )
-                hint = (
-                    f" Checkpoints present in {path.parent}: {siblings}."
-                    if siblings
-                    else f" No '.pt' files found in {path.parent}."
-                )
-                raise FileNotFoundError(
-                    f"Model checkpoint '{path}' does not exist.{hint}"
-                )
-
-            # Read the checkpoint's own config and merge it in. It describes the
-            # architecture the weights belong to, so it takes precedence.
-            loaded_cfg, cfg_path = _read_checkpoint_config(path)
-            if cfg_path is not None:
-                _log_config_merge(loaded_cfg, cfg_path, model_config)
-                model_config = merge_dicts(loaded_cfg, model_config)
-            model_params = model_config.get("init_params")
-
-            ckpt_epoch = loaded_cfg.get("epoch")
-            if ckpt_epoch is None:
-                ckpt_epoch = _epoch_from_filename(path)
-            if ckpt_epoch is None:
-                logger.warning(
-                    "Cannot tell how many epochs '%s' was trained for (no 'epoch' "
-                    "in a %s and the name is not '<Model>_epoch_<N>.pt'). Epoch "
-                    "numbering restarts at 1 and will not reflect total training.",
-                    path.name,
-                    ModelBase.config_path_for(path).name,
-                )
-
-            # Load model checkpoint. Either the self-describing dict written by
-            # save_model(), or a bare state dict as written by
-            # ModelBase.save_model() - the form every <Model>_epoch_<N>.pt
-            # written during training takes.
-            model_ckpt = torch.load(path, map_location=device, weights_only=True)
-            wrapped = isinstance(model_ckpt, dict) and "model_state_dict" in model_ckpt
-            state_dict = model_ckpt["model_state_dict"] if wrapped else model_ckpt
-            ckpt_class = (
-                model_ckpt.get("model_class") if isinstance(model_ckpt, dict) else None
-            )
-
-            origin = None
-
-            # 1) The checkpoint names its own class.
-            if ckpt_class is not None:
-                model_class = MODELS.get(str(ckpt_class).lower())
-                if model_class is not None:
-                    model = _build_from_class(
-                        model_class,
-                        state_dict,
-                        model_params,
-                        model_config["model"],
-                        device,
-                        save_path,
-                    )
-                    origin = "class from the checkpoint's 'model_class'"
-
-            # 2) A bare state dict: fall back to the registry name in the config.
-            registry_name = str(model_config.get("model", "")).lower()
-            if model is None and registry_name in MODELS:
-                model = _build_from_class(
-                    MODELS[registry_name],
-                    state_dict,
-                    model_params,
-                    model_config["model"],
-                    device,
-                    save_path,
-                )
-                origin = "class from the MODELS registry"
-
-            # 3) No registered model class found - try loading from source
-            if model is None and "class_path" in model_config:
-                model = load_ext_model(
-                    model_name=model_config["model"],
-                    class_name=model_config["class_name"],
-                    model_path=model_config["class_path"],
-                    model_params=model_params,
-                )
-                model.load_state_dict(state_dict)
-                model.configure(
-                    device=device, save_path=save_path, name=model_config["model"]
-                )
-                origin = f"class from {model_config['class_path']}"
-
-            if model is not None:
-                model.best_epoch = ckpt_epoch
-                model._loaded_from = path
-                logger.info(
-                    "Loaded %s from checkpoint %s (%s; %s)",
-                    model.name,
-                    path,
-                    origin,
-                    f"trained {ckpt_epoch} epoch(s)"
-                    if ckpt_epoch is not None
-                    else "training history unknown",
-                )
-
-            if model is None:
-                tried = (
-                    f"its 'model_class' ({ckpt_class!r}) is not in the MODELS registry"
-                    if ckpt_class is not None
-                    else "it carries no 'model_class' key"
-                )
-                raise ValueError(
-                    f"Unable to instantiate a model for checkpoint '{path}': "
-                    f"{tried}, the configured model name "
-                    f"{model_config.get('model')!r} is not registered either, "
-                    "and no 'class_name'/'class_path' was supplied. "
-                    f"Registered models: {sorted(MODELS)}."
-                )
-    elif model_config["model"].lower() in MODELS:
-        model_class = MODELS[model_config["model"].lower()]
-        model_params = model_config.get("init_params")
-        filtered_params = (
-            dict_to_args(model_params, model_class) if model_params else {}
-        )
-        model = model_class(**(filtered_params or {}))
-        model.configure(device=device, save_path=save_path, name=model_config["model"])
-        logger.info(
-            "Built %s from the MODELS registry (no checkpoint supplied).", model.name
-        )
-    else:
-        # Reached when no checkpoint was given AND the name is not registered.
+    path = Path(checkpoint).absolute()
+    if path.suffix != ".pt":
         raise ValueError(
-            f"Cannot build a model from {model_config.get('model')!r}: it is not "
-            "a registered model name, and no 'model_ckpt_path' was supplied. "
-            f"Registered models: {sorted(MODELS)}. To build another class, "
-            "construct it directly, or supply 'class_name'/'class_path' together "
-            "with a checkpoint."
+            f"Unsupported checkpoint format '{path.suffix}' for '{path}': only .pt "
+            "checkpoints can be loaded."
+        )
+    if not path.is_file():
+        siblings = (
+            sorted(f.name for f in path.parent.glob("*.pt"))
+            if path.parent.is_dir()
+            else []
+        )
+        hint = (
+            f" Checkpoints present in {path.parent}: {siblings}."
+            if siblings
+            else f" No '.pt' files found in {path.parent}."
+        )
+        raise FileNotFoundError(f"Model checkpoint '{path}' does not exist.{hint}")
+
+    cfg_path = ModelBase.config_path_for(path)
+    cfg = {}
+    if cfg_path.is_file():
+        with open(cfg_path) as f:
+            cfg = json.load(f)
+        if not isinstance(cfg, dict):
+            raise ValueError(f"{cfg_path} does not hold a JSON object.")
+    elif path.with_name("config.json").is_file():
+        raise ValueError(
+            f"'{path.parent / 'config.json'}' is the directory-level config of an "
+            f"earlier version, which is no longer read. Rename it to "
+            f"'{cfg_path.name}' if it describes '{path.name}'."
         )
 
+    model_class = model if isinstance(model, type) else type(model)
+    # Sidecars written before the class was recorded skip this check;
+    # load_state_dict still rejects weights of another architecture.
+    recorded = cfg.get("class")
+    if recorded is not None and recorded != model_class.__qualname__:
+        raise ValueError(
+            f"'{path.name}' was written by {recorded}, not {model_class.__qualname__}."
+        )
+
+    state_dict = torch.load(path, map_location=device, weights_only=True)
+    if isinstance(state_dict, dict) and "model_state_dict" in state_dict:
+        raise ValueError(
+            f"'{path.name}' is a wrapped checkpoint (a dict with 'model_state_dict') "
+            "from an earlier version, which is no longer read. Load it with "
+            "torch.load and pass state_dict['model_state_dict'] to "
+            "model.load_state_dict()."
+        )
+
+    if isinstance(model, type):
+        if not cfg_path.is_file():
+            raise ValueError(
+                f"Cannot rebuild {model.__qualname__} for '{path.name}': there is no "
+                f"{cfg_path.name} recording its init_params. Pass an instance "
+                "built with the right arguments instead."
+            )
+        model = model(**(cfg.get("init_params") or {}))
+    model.load_state_dict(state_dict)
+    model.configure(device=device, save_path=save_path)
+
+    epoch = cfg.get("epoch")
+    if epoch is None:
+        epoch = _epoch_from_filename(path)
+    if epoch is None:
+        logger.warning(
+            "Cannot tell how many epochs '%s' was trained for (no 'epoch' in a %s "
+            "and the name is not '<Model>_epoch_<N>.pt'). Epoch numbering restarts "
+            "at 1 and will not reflect total training.",
+            path.name,
+            cfg_path.name,
+        )
+    model.best_epoch = epoch
+    model._loaded_from = path
+    logger.info(
+        "Loaded %s from checkpoint %s (%s)",
+        model.name,
+        path,
+        f"trained {epoch} epoch(s)"
+        if epoch is not None
+        else "training history unknown",
+    )
     return model
 
 

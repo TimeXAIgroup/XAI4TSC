@@ -27,9 +27,7 @@ from xai4tsc.models.models import (
     ResNet,
     _parallel_mlstm,
     _ResidualBlock,
-    load_ext_model,
     load_model,
-    save_model,
 )
 
 # Tiny FCN config so construction is instant.
@@ -49,6 +47,12 @@ _TINY_FCN = {
 _TINY_FCN_RECORDED = _TINY_FCN["init_params"] | {"output_activation": "softmax"}
 
 
+def _build(config, device="cpu", save_path=None):
+    """Construct the model *config* names, the way the runner does."""
+    model = MODELS[config["model"].lower()](**config["init_params"])
+    return model.configure(device=device, save_path=save_path)
+
+
 class _TinyModel(ModelBase):
     """Minimal concrete ModelBase used for registry/save tests."""
 
@@ -60,93 +64,18 @@ class _TinyModel(ModelBase):
         return self.fc(x.mean(-1))
 
 
-# ── save_model ────────────────────────────────────────────────────────────────
+# ── configure ────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.unit
-def test_save_model_writes_state_and_config(tmp_path):
-    model = _TinyModel()
-    save_model(model, ckpt={"epoch": 1}, save_path=tmp_path)
-    assert (tmp_path / "model_dict.pt").exists()
-    assert (tmp_path / "model_dict_config.json").exists()
-
-
-@pytest.mark.unit
-def test_save_model_writes_optimizer_when_supplied(tmp_path):
-    model = _TinyModel()
-    optim = torch.optim.Adam(model.parameters())
-    save_model(model, ckpt={}, optim_state_dict=optim.state_dict(), save_path=tmp_path)
-    assert (tmp_path / "optim_dict.pt").exists()
-
-
-@pytest.mark.unit
-def test_save_model_without_path_raises():
-    with pytest.raises(ValueError):
-        save_model(_TinyModel(), ckpt={})
-
-
-# ── load_model (registry path) ────────────────────────────────────────────────
-
-
-@pytest.mark.unit
-def test_load_model_registry_sets_operational_attrs(tmp_path):
-    model = load_model(_TINY_FCN, device="cpu", save_path=tmp_path)
+def test_configure_sets_operational_attrs(tmp_path):
+    model = _build(_TINY_FCN, device="cpu", save_path=tmp_path)
     assert model.name == "FCN"
     assert model.device == torch.device("cpu")
     assert model.save_path == tmp_path.resolve()
-    # init_params are filtered against the constructor signature and stored.
+    # The constructor arguments are recorded for the checkpoint config file.
     assert model._init_params["in_channels"] == 1
     assert model._init_params["num_classes"] == 2
-
-
-_EXT_MODEL_SOURCE = """
-from torch import nn
-
-from xai4tsc.models.base import ModelBase
-
-
-class ExtModel(ModelBase):
-    def __init__(self, in_channels: int = 1, num_classes: int = 2):
-        super().__init__()
-        self.fc = nn.Linear(in_channels, num_classes)
-
-    def forward(self, x):
-        return self.fc(x.mean(-1))
-"""
-
-
-@pytest.mark.unit
-def test_external_class_checkpoint_keeps_its_init_params(tmp_path):
-    # The external branch used to overwrite _init_params with {} right after
-    # load_ext_model had recorded them, which left the checkpoint sidecar
-    # unable to say how to rebuild the model.
-    source = tmp_path / "ext_model.py"
-    source.write_text(_EXT_MODEL_SOURCE)
-    config = {
-        "model": "ExtModelName",
-        "class_name": "ExtModel",
-        "class_path": str(source),
-        "init_params": {"in_channels": 1, "num_classes": 3},
-    }
-
-    built = load_ext_model(
-        model_name="ExtModelName",
-        class_name="ExtModel",
-        model_path=source,
-        model_params=config["init_params"],
-    )
-    ckpt = tmp_path / "ExtModelName_epoch_1.pt"
-    torch.save(built.state_dict(), ckpt)
-
-    reloaded = load_model(
-        {**config, "model_ckpt_path": str(ckpt)}, device="cpu", save_path=tmp_path
-    )
-
-    assert reloaded._init_params == {"in_channels": 1, "num_classes": 3}
-    # With the arguments recorded, the sidecar can now be written and reloaded.
-    reloaded.save_model(tmp_path / "ExtModelName_epoch_2.pt", epoch=2)
-    cfg = json.loads((tmp_path / "ExtModelName_epoch_2_config.json").read_text())
-    assert cfg["init_params"] == {"in_channels": 1, "num_classes": 3}
 
 
 @pytest.mark.unit
@@ -161,27 +90,15 @@ def test_direct_construction_names_the_model_after_its_class():
     assert model.save_path is None
 
 
-@pytest.mark.unit
-def test_load_model_unknown_name_raises():
-    with pytest.raises(ValueError):
-        load_model({"model": "no_such_model"})
-
-
 # ── save → load round trip ────────────────────────────────────────────────────
 
 
 @pytest.mark.unit
 def test_save_then_load_round_trip_preserves_weights(tmp_path):
-    original = load_model(_TINY_FCN, device="cpu", save_path=tmp_path)
-    # The config file (= ckpt) must carry the init_params so the reloaded model is
-    # built with a matching architecture before the state dict is applied.
-    save_model(original, ckpt=_TINY_FCN, save_path=tmp_path)
+    original = _build(_TINY_FCN, save_path=tmp_path)
+    original.save_model(tmp_path / "FCN_epoch_1.pt", epoch=1)
 
-    reloaded = load_model(
-        {**_TINY_FCN, "model_ckpt_path": str(tmp_path / "model_dict.pt")},
-        device="cpu",
-        save_path=tmp_path,
-    )
+    reloaded = load_model(tmp_path / "FCN_epoch_1.pt", FCN, save_path=tmp_path)
 
     orig_state = original.state_dict()
     new_state = reloaded.state_dict()
@@ -195,7 +112,7 @@ def test_save_then_load_round_trip_preserves_weights(tmp_path):
 
 @pytest.mark.unit
 def test_fcn_init_constructs_blocks():
-    model = load_model(
+    model = _build(
         {
             "model": "FCN",
             "init_params": {
@@ -277,9 +194,8 @@ def test_resnet_is_length_agnostic(length):
 
 
 @pytest.mark.unit
-def test_resnet_custom_hyperparams_via_load_model():
-    # The configurable params survive the YAML-style init_params -> dict_to_args path.
-    model = load_model(
+def test_resnet_custom_hyperparams_from_init_params():
+    model = _build(
         {
             "model": "ResNet",
             "init_params": {
@@ -363,9 +279,8 @@ def test_lstm_unidirectional_head_width():
 
 
 @pytest.mark.unit
-def test_lstm_via_load_model():
-    # Hyperparameters survive the YAML-style init_params -> dict_to_args path.
-    model = load_model(
+def test_lstm_from_init_params():
+    model = _build(
         {
             "model": "LSTM",
             "init_params": {
@@ -424,8 +339,8 @@ def test_patchtst_nhead_must_divide_d_model():
 
 
 @pytest.mark.unit
-def test_patchtst_via_load_model():
-    model = load_model(
+def test_patchtst_from_init_params():
+    model = _build(
         {
             "model": "PatchTST",
             "init_params": {"in_channels": 1, "num_classes": 2, **_tiny_patchtst()},
@@ -503,8 +418,8 @@ def test_xlstm_num_heads_must_divide_embed_dim():
 
 
 @pytest.mark.unit
-def test_xlstm_via_load_model():
-    model = load_model(
+def test_xlstm_from_init_params():
+    model = _build(
         {
             "model": "XLSTM",
             "init_params": {
@@ -596,7 +511,7 @@ def test_gradients_reach_all_parameters(config):
     # A backward pass must produce a gradient for every parameter (graph is fully
     # connected — no detached/dead subgraph) and a non-zero total gradient.
     torch.manual_seed(0)
-    model = load_model(
+    model = _build(
         {
             "model": config["model"],
             "init_params": {
@@ -619,14 +534,10 @@ def test_gradients_reach_all_parameters(config):
 @pytest.mark.unit
 @pytest.mark.parametrize("config", [_TINY_LENET, _TINY_RESNET])
 def test_wagner_models_save_then_load_round_trip(tmp_path, config):
-    original = load_model(config, device="cpu", save_path=tmp_path)
-    save_model(original, ckpt=config, save_path=tmp_path)
+    original = _build(config, save_path=tmp_path)
+    original.save_model(tmp_path / "weights.pt", epoch=1)
 
-    reloaded = load_model(
-        {**config, "model_ckpt_path": str(tmp_path / "model_dict.pt")},
-        device="cpu",
-        save_path=tmp_path,
-    )
+    reloaded = load_model(tmp_path / "weights.pt", type(original), save_path=tmp_path)
 
     orig_state = original.state_dict()
     new_state = reloaded.state_dict()
@@ -644,7 +555,7 @@ def test_load_model_rejects_a_non_pt_checkpoint(tmp_path, suffix):
     ckpt = tmp_path / f"model{suffix}"
     ckpt.write_bytes(b"not a real checkpoint")
     with pytest.raises(ValueError, match=r"only \.pt"):
-        load_model({"model": "x", "model_ckpt_path": str(ckpt)})
+        load_model(ckpt, FCN)
 
 
 class _Payload:
@@ -656,7 +567,7 @@ def test_load_model_refuses_a_checkpoint_holding_a_pickled_object(tmp_path):
     ckpt = tmp_path / "FCN_epoch_1.pt"
     torch.save({"model_state_dict": {}, "payload": _Payload()}, ckpt)
     with pytest.raises(pickle.UnpicklingError, match="Weights only load failed"):
-        load_model({**_TINY_FCN, "model_ckpt_path": str(ckpt)})
+        load_model(ckpt, FCN)
 
 
 # ── load_model: bare state-dict checkpoints (R22) ─────────────────────────────
@@ -664,19 +575,17 @@ def test_load_model_refuses_a_checkpoint_holding_a_pickled_object(tmp_path):
 
 def _bare_checkpoint(tmp_path, config, name="FCN_epoch_3.pt", epoch=3):
     """Train-free stand-in for what the runner writes: a checkpoint + its config."""
-    model = load_model(config, device="cpu", save_path=tmp_path)
+    model = _build(config, save_path=tmp_path)
     model.save_model(tmp_path / name, epoch=epoch)
     return model, tmp_path / name
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("config", [_TINY_FCN, _TINY_LENET])
-def test_load_model_reloads_bare_state_dict_via_registry(tmp_path, config):
+def test_load_model_rebuilds_a_bare_state_dict_from_its_class(tmp_path, config):
     original, ckpt = _bare_checkpoint(tmp_path, config)
 
-    reloaded = load_model(
-        {**config, "model_ckpt_path": str(ckpt)}, device="cpu", save_path=tmp_path
-    )
+    reloaded = load_model(ckpt, type(original), save_path=tmp_path)
 
     assert type(reloaded) is type(original)
     orig_state = original.state_dict()
@@ -687,10 +596,10 @@ def test_load_model_reloads_bare_state_dict_via_registry(tmp_path, config):
 
 @pytest.mark.unit
 def test_load_model_reads_init_params_from_config_sidecar(tmp_path):
-    """Only ``model`` + ``model_ckpt_path`` is enough once the sidecar exists."""
+    """The class and the checkpoint are enough once the sidecar exists."""
     original, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
 
-    reloaded = load_model({"model": "FCN", "model_ckpt_path": str(ckpt)}, device="cpu")
+    reloaded = load_model(ckpt, FCN)
 
     assert reloaded._init_params == _TINY_FCN_RECORDED
     for key, tensor in original.state_dict().items():
@@ -698,45 +607,11 @@ def test_load_model_reads_init_params_from_config_sidecar(tmp_path):
 
 
 @pytest.mark.unit
-def test_load_model_sidecar_overrides_mismatched_config(tmp_path):
-    """The architecture the weights fit wins over a config written elsewhere."""
-    _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
-
-    # A reload config carrying another dataset's auto-detected values.
-    wrong = {
-        "model": "FCN",
-        "model_ckpt_path": str(ckpt),
-        "init_params": {"in_channels": 7, "num_classes": 5},
-    }
-    reloaded = load_model(wrong, device="cpu")
-
-    assert reloaded._init_params["in_channels"] == 1
-    assert reloaded._init_params["num_classes"] == 2
-
-
-@pytest.mark.unit
-def test_load_model_sidecar_nulls_do_not_override_config(tmp_path):
-    _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
-    with open(ModelBase.config_path_for(ckpt), "w") as f:
-        json.dump({"model": None, "init_params": {"num_classes": None}}, f)
-
-    reloaded = load_model(
-        {**_TINY_FCN, "model_ckpt_path": str(ckpt)}, device="cpu", save_path=tmp_path
-    )
-
-    assert reloaded.name == "FCN"
-    assert reloaded._init_params["num_classes"] == 2
-
-
-@pytest.mark.unit
 def test_load_model_missing_checkpoint_names_path_and_siblings(tmp_path):
     _bare_checkpoint(tmp_path, _TINY_FCN)
 
     with pytest.raises(FileNotFoundError) as excinfo:
-        load_model(
-            {**_TINY_FCN, "model_ckpt_path": str(tmp_path / "model_dict.pt")},
-            device="cpu",
-        )
+        load_model(tmp_path / "model_dict.pt", FCN)
 
     message = str(excinfo.value)
     assert "model_dict.pt" in message
@@ -744,17 +619,38 @@ def test_load_model_missing_checkpoint_names_path_and_siblings(tmp_path):
 
 
 @pytest.mark.unit
-def test_load_model_unresolvable_checkpoint_names_what_was_tried(tmp_path):
-    _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN, name="orphan.pt")
-    ModelBase.config_path_for(ckpt).unlink(missing_ok=True)
+def test_load_model_needs_a_config_file_to_rebuild_a_class(tmp_path):
+    original, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN, name="orphan.pt")
+    ModelBase.config_path_for(ckpt).unlink()
 
-    with pytest.raises(ValueError) as excinfo:
-        load_model({"model": "not_registered", "model_ckpt_path": str(ckpt)})
+    with pytest.raises(ValueError, match=r"orphan_config\.json"):
+        load_model(ckpt, FCN)
 
-    message = str(excinfo.value)
-    assert "orphan.pt" in message
-    assert "not_registered" in message
-    assert "model_class" in message
+    # An instance needs no config file: it already has its architecture.
+    reloaded = load_model(ckpt, FCN(**_TINY_FCN["init_params"]))
+    for key, tensor in original.state_dict().items():
+        assert torch.equal(tensor, reloaded.state_dict()[key])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("as_instance", [False, True], ids=["class", "instance"])
+def test_load_model_rejects_weights_written_by_another_class(tmp_path, as_instance):
+    _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
+    model = _build(_TINY_RESNET) if as_instance else ResNet
+
+    with pytest.raises(ValueError, match="written by FCN, not ResNet"):
+        load_model(ckpt, model)
+
+
+@pytest.mark.unit
+def test_load_model_rejects_a_wrapped_checkpoint(tmp_path):
+    # The 1.x module-level save_model wrote this format.
+    model = _build(_TINY_FCN)
+    ckpt = tmp_path / "model_dict.pt"
+    torch.save({"model_state_dict": model.state_dict(), "model_class": "FCN"}, ckpt)
+
+    with pytest.raises(ValueError, match="wrapped checkpoint"):
+        load_model(ckpt, FCN(**_TINY_FCN["init_params"]))
 
 
 # ── the per-checkpoint config file (R22) ──────────────────────────────────────
@@ -772,13 +668,14 @@ def test_config_path_for_is_named_after_its_checkpoint():
 
 @pytest.mark.unit
 def test_save_model_writes_the_checkpoint_config_beside_it(tmp_path):
-    model = load_model(_TINY_FCN, device="cpu", save_path=tmp_path)
+    model = _build(_TINY_FCN, device="cpu", save_path=tmp_path)
 
     model.save_model(tmp_path / "FCN_epoch_7.pt", epoch=7)
 
     written = json.loads((tmp_path / "FCN_epoch_7_config.json").read_text())
     assert written == {
         "model": "FCN",
+        "class": "FCN",
         "init_params": _TINY_FCN_RECORDED,
         "epoch": 7,
     }
@@ -788,7 +685,7 @@ def test_save_model_writes_the_checkpoint_config_beside_it(tmp_path):
 
 @pytest.mark.unit
 def test_checkpoint_config_records_unknown_epoch_as_null(tmp_path):
-    model = load_model(_TINY_FCN, device="cpu", save_path=tmp_path)
+    model = _build(_TINY_FCN, device="cpu", save_path=tmp_path)
 
     model.save_model(tmp_path / "weights.pt")
 
@@ -799,9 +696,7 @@ def test_checkpoint_config_records_unknown_epoch_as_null(tmp_path):
 @pytest.mark.unit
 def test_checkpoint_config_records_resumed_from_when_resumed(tmp_path):
     _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
-    resumed = load_model(
-        {"model": "FCN", "model_ckpt_path": str(ckpt)}, device="cpu", save_path=tmp_path
-    )
+    resumed = load_model(ckpt, FCN, save_path=tmp_path)
 
     resumed.save_model(tmp_path / "FCN_epoch_5.pt", epoch=5)
 
@@ -826,70 +721,21 @@ _LOGGER = "xai4tsc.models.models"
 
 
 @pytest.mark.unit
-def test_load_model_logs_the_checkpoint_path_and_registry_origin(tmp_path, caplog):
+def test_load_model_logs_the_checkpoint_path_and_epoch(tmp_path, caplog):
     _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
 
     with caplog.at_level("INFO", logger=_LOGGER):
-        load_model({**_TINY_FCN, "model_ckpt_path": str(ckpt)}, device="cpu")
+        load_model(ckpt, FCN)
 
     assert str(ckpt) in caplog.text
-    assert "class from the MODELS registry" in caplog.text
     assert "trained 3 epoch(s)" in caplog.text
-
-
-@pytest.mark.unit
-def test_load_model_logs_model_class_origin(tmp_path, caplog):
-    original = load_model(_TINY_FCN, device="cpu", save_path=tmp_path)
-    save_model(original, ckpt=_TINY_FCN, save_path=tmp_path)
-
-    with caplog.at_level("INFO", logger=_LOGGER):
-        load_model(
-            {**_TINY_FCN, "model_ckpt_path": str(tmp_path / "model_dict.pt")},
-            device="cpu",
-        )
-
-    assert "class from the checkpoint's 'model_class'" in caplog.text
-
-
-@pytest.mark.unit
-def test_load_model_logs_when_building_without_a_checkpoint(caplog):
-    with caplog.at_level("INFO", logger=_LOGGER):
-        load_model(_TINY_FCN, device="cpu")
-
-    assert "Built FCN from the MODELS registry" in caplog.text
-
-
-@pytest.mark.unit
-def test_load_model_logs_what_the_config_file_supplied(tmp_path, caplog):
-    _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
-
-    with caplog.at_level("INFO", logger=_LOGGER):
-        load_model({"model": "FCN", "model_ckpt_path": str(ckpt)}, device="cpu")
-
-    assert "FCN_epoch_3_config.json supplied" in caplog.text
-    assert "take precedence" in caplog.text
-
-
-@pytest.mark.unit
-def test_load_model_warns_when_the_config_overrides_a_given_value(tmp_path, caplog):
-    _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
-    mismatched = {
-        "model": "FCN",
-        "model_ckpt_path": str(ckpt),
-        "init_params": {**_TINY_FCN["init_params"], "num_classes": 5},
-    }
-
-    with caplog.at_level("WARNING", logger=_LOGGER):
-        load_model(mismatched, device="cpu")
-
-    assert "overrides configured init_params.num_classes: 5 -> 2" in caplog.text
 
 
 @pytest.mark.unit
 def test_load_model_seeds_best_epoch_from_the_config_file(tmp_path):
     _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN, name="weights.pt", epoch=12)
 
-    model = load_model({**_TINY_FCN, "model_ckpt_path": str(ckpt)}, device="cpu")
+    model = load_model(ckpt, FCN)
 
     assert model.best_epoch == 12, "the config file is the primary source"
     assert model._loaded_from == ckpt
@@ -900,7 +746,7 @@ def test_load_model_falls_back_to_the_epoch_in_the_filename(tmp_path):
     _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN, name="FCN_epoch_9.pt")
     ModelBase.config_path_for(ckpt).unlink()
 
-    model = load_model({**_TINY_FCN, "model_ckpt_path": str(ckpt)}, device="cpu")
+    model = load_model(ckpt, FCN(**_TINY_FCN["init_params"]))
 
     assert model.best_epoch == 9
 
@@ -911,7 +757,7 @@ def test_load_model_warns_when_the_epoch_cannot_be_inferred(tmp_path, caplog):
     ModelBase.config_path_for(ckpt).unlink()
 
     with caplog.at_level("WARNING", logger=_LOGGER):
-        model = load_model({**_TINY_FCN, "model_ckpt_path": str(ckpt)}, device="cpu")
+        model = load_model(ckpt, FCN(**_TINY_FCN["init_params"]))
 
     assert model.best_epoch is None
     assert "Cannot tell how many epochs" in caplog.text
@@ -919,16 +765,15 @@ def test_load_model_warns_when_the_epoch_cannot_be_inferred(tmp_path, caplog):
 
 
 @pytest.mark.unit
-def test_load_model_honours_a_legacy_directory_level_config(tmp_path):
-    """Trees written before per-checkpoint configs must still load."""
+def test_load_model_rejects_a_legacy_directory_level_config(tmp_path):
+    """A directory-level config.json from 1.x raises rather than being ignored."""
     _, ckpt = _bare_checkpoint(tmp_path, _TINY_FCN)
     ModelBase.config_path_for(ckpt).unlink()
     with open(tmp_path / "config.json", "w") as f:
         json.dump({"model": "FCN", "init_params": _TINY_FCN["init_params"]}, f)
 
-    model = load_model({"model": "FCN", "model_ckpt_path": str(ckpt)}, device="cpu")
-
-    assert model._init_params == _TINY_FCN_RECORDED
+    with pytest.raises(ValueError, match=r"FCN_epoch_3_config\.json"):
+        load_model(ckpt, FCN)
 
 
 # ── resuming continues the epoch count ────────────────────────────────────────
@@ -953,7 +798,7 @@ def _tiny_batch():
 
 @pytest.mark.unit
 def test_training_from_scratch_numbers_epochs_from_one(tmp_path):
-    model = load_model(_TINY_FCN, device="cpu", save_path=tmp_path)
+    model = _build(_TINY_FCN, device="cpu", save_path=tmp_path)
     data, labels = _tiny_batch()
 
     model.train_model(data, labels, **_TRAIN_HP)
@@ -970,20 +815,16 @@ def test_training_from_scratch_numbers_epochs_from_one(tmp_path):
 def test_resumed_training_continues_the_epoch_count(tmp_path):
     first = tmp_path / "first"
     first.mkdir()
-    model = load_model(_TINY_FCN, device="cpu", save_path=first)
+    model = _build(_TINY_FCN, device="cpu", save_path=first)
     data, labels = _tiny_batch()
     model.train_model(data, labels, **_TRAIN_HP)
     checkpoint = next(first.glob("FCN_epoch_*.pt"))
 
     second = tmp_path / "second"
-    resumed = load_model(
-        {**_TINY_FCN, "model_ckpt_path": str(checkpoint)},
-        device="cpu",
-        save_path=second,
-    )
+    resumed = load_model(checkpoint, FCN, save_path=second)
     resumed.train_model(data, labels, **_TRAIN_HP)
 
-    assert resumed.best_epoch > 2, "a resumed run must not restart the epoch count"
+    assert resumed.best_epoch > model.best_epoch, "a resumed run must not restart"
     assert [f.name for f in second.glob("*.pt")] == [
         f"FCN_epoch_{resumed.best_epoch}.pt"
     ]
@@ -993,7 +834,7 @@ def test_resumed_training_continues_the_epoch_count(tmp_path):
 
 @pytest.mark.unit
 def test_explicit_start_epoch_overrides_the_checkpoint(tmp_path):
-    model = load_model(_TINY_FCN, device="cpu", save_path=tmp_path)
+    model = _build(_TINY_FCN, device="cpu", save_path=tmp_path)
     data, labels = _tiny_batch()
 
     model.train_model(data, labels, **_TRAIN_HP, start_epoch=100)
@@ -1100,7 +941,7 @@ def test_writing_without_a_destination_raises(method):
 @pytest.mark.unit
 def test_directly_built_model_writes_files_named_after_its_class(tmp_path):
     # The regression guard for the "None_*" litter: a model that never went
-    # through load_model still names every artifact it writes.
+    # through configure still names every artifact it writes.
     model = FCN(in_channels=1, num_classes=2)
     data, labels = _tiny_batch()
 
@@ -1121,7 +962,7 @@ def test_directly_built_model_writes_files_named_after_its_class(tmp_path):
 
 @pytest.mark.unit
 def test_predict_probs_returns_a_distribution():
-    model = load_model(_TINY_FCN, device="cpu")
+    model = _build(_TINY_FCN, device="cpu")
     data = np.random.randn(5, 1, 16).astype(np.float32)
 
     probs = predict_probs(model, data)
@@ -1134,7 +975,7 @@ def test_predict_probs_returns_a_distribution():
 @pytest.mark.unit
 def test_predict_probs_matches_model_base_predict():
     """ModelBase.predict delegates, so the two must agree exactly."""
-    model = load_model(_TINY_FCN, device="cpu")
+    model = _build(_TINY_FCN, device="cpu")
     data = np.random.randn(4, 1, 16).astype(np.float32)
 
     _, via_method = model.predict(data)
@@ -1156,7 +997,7 @@ def test_predict_probs_works_on_a_bare_nn_module():
 @pytest.mark.unit
 def test_predict_probs_leaves_train_mode_untouched():
     """The model may belong to the caller — a metric re-explaining, say."""
-    model = load_model(_TINY_FCN, device="cpu")
+    model = _build(_TINY_FCN, device="cpu")
     data = np.random.randn(2, 1, 16).astype(np.float32)
 
     model.train()
@@ -1184,7 +1025,7 @@ def test_predict_probs_handles_a_parameterless_module():
 @pytest.mark.unit
 def test_predict_probs_accepts_tensor_and_ndarray_alike():
     """One entry point serves callers holding either; evaluate_model passes tensors."""
-    model = load_model(_TINY_FCN, device="cpu")
+    model = _build(_TINY_FCN, device="cpu")
     array = np.random.randn(3, 1, 16).astype(np.float32)
 
     from_array = predict_probs(model, array)
@@ -1604,15 +1445,13 @@ def test_output_activation_survives_a_checkpoint_round_trip(tmp_path):
             "output_activation": "sigmoid",
         },
     }
-    model = load_model(config, device="cpu", save_path=tmp_path)
+    model = _build(config, device="cpu", save_path=tmp_path)
     model.save_model(tmp_path / "weights.pt")
 
     written = json.loads((tmp_path / "weights_config.json").read_text())
     assert written["init_params"]["output_activation"] == "sigmoid"
 
-    reloaded = load_model(
-        {"model": "FCN", "model_ckpt_path": str(tmp_path / "weights.pt")}, device="cpu"
-    )
+    reloaded = load_model(tmp_path / "weights.pt", FCN)
     assert reloaded.output_activation == "sigmoid"
     probs = predict_probs(reloaded.eval(), np.zeros((2, 1, 32), dtype=np.float32))
     assert not np.allclose(probs.sum(axis=1), 1.0), "a softmax was re-applied"
@@ -1627,7 +1466,7 @@ def test_every_built_in_accepts_output_activation(config):
         "output_activation": "sigmoid",
         **config["init_params"],
     }
-    model = load_model({"model": config["model"], "init_params": params}, device="cpu")
+    model = _build({"model": config["model"], "init_params": params}, device="cpu")
     assert model.output_activation == "sigmoid"
 
 

@@ -1200,7 +1200,7 @@ class ModelBase(nn.Module, ABC):
         The checkpoints this class writes are bare state dicts, which carry no
         record of the class or the constructor arguments they belong to.  This
         file supplies both, so :func:`~xai4tsc.models.models.load_model` can
-        reload a checkpoint given only its path.  Every built-in records its
+        rebuild a checkpoint given only its path and class.  Every built-in records its
         arguments in its constructor.
 
         Parameters
@@ -1215,6 +1215,7 @@ class ModelBase(nn.Module, ABC):
             return
         cfg = {
             "model": self.name,
+            "class": type(self).__qualname__,
             "init_params": self._init_params,
             "epoch": epoch,
         }

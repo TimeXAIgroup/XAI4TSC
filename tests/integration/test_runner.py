@@ -16,7 +16,7 @@ from sklearn.preprocessing import LabelEncoder
 
 from xai4tsc.evaluation import EvaluatorBase
 from xai4tsc.models.base import ModelBase
-from xai4tsc.models.models import load_model
+from xai4tsc.models.models import FCN, load_model
 
 _TEST_CONFIG = Path(__file__).parent.parent / "fixtures" / "test_config.yaml"
 
@@ -1362,7 +1362,6 @@ def test_a_logged_result_is_reproducible_through_the_package(
 
     from xai4tsc import QuantusEvaluator, evaluate, generate_explanation, resolve_rng
     from xai4tsc.data import UcrUeaDataset
-    from xai4tsc.models import load_model
     from xai4tsc.xai.feature_attribution import IntegratedGradientsExplainer
 
     results_rel = "tests/_runner_seed_replay"
@@ -1393,9 +1392,7 @@ def test_a_logged_result_is_reproducible_through_the_package(
 
     checkpoints = sorted((experiment / "GunPoint" / "FCN").glob("FCN_epoch_*.pt"))
     assert checkpoints, "the run wrote no checkpoint to replay"
-    model = load_model(
-        {"model": "FCN", "model_ckpt_path": str(checkpoints[-1])}, device="cpu"
-    )
+    model = load_model(checkpoints[-1], FCN)
 
     explanation = generate_explanation(
         explainer=IntegratedGradientsExplainer(),
@@ -1612,5 +1609,5 @@ def test_a_per_output_checkpoint_reloads_with_its_activation(tmp_path, monkeypat
     assert recorded["output_activation"] == "sigmoid"
 
     checkpoint = str(sidecars[0]).replace("_config.json", ".pt")
-    reloaded = load_model({"model": "FCN", "model_ckpt_path": checkpoint}, device="cpu")
+    reloaded = load_model(checkpoint, FCN)
     assert reloaded.output_activation == "sigmoid"

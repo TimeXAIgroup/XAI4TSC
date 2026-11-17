@@ -11,6 +11,7 @@ This is the runner's own helper module and is unrelated to
 :mod:`xai4tsc.utils`, which serves the importable package.
 """
 
+import copy
 import logging
 
 import numpy as np
@@ -22,9 +23,37 @@ from sktime.datasets.tsc_dataset_names import (
     univariate as _UCR_NAMES,  # noqa: N812 — uppercase denotes a constant
 )
 
-from xai4tsc.utils.utils import merge_dicts
-
 logger = logging.getLogger("xai4tsc.runner.utils")
+
+
+def merge_dicts(prio: dict, base: dict) -> dict:
+    """
+    Recursively merge two dictionaries where the values of prio take precedence.
+
+    Neither input is modified, and the result shares no objects with them. Two
+    dicts under one key are merged recursively; any other value in *prio*,
+    including ``None``, replaces the one in *base*. Keys keep *prio*'s order,
+    followed by the keys only *base* has.
+
+    Parameters
+    ----------
+    prio : dict
+        Dictionary whose values have higher priority.
+    base : dict
+        Dictionary whose values are used when a key is absent from prio.
+
+    Returns
+    -------
+    dict
+        A new merged dictionary containing all keys.
+    """
+    merged = copy.deepcopy(prio)
+    for key, value in base.items():
+        if key not in merged:
+            merged[key] = copy.deepcopy(value)
+        elif isinstance(value, dict) and isinstance(merged[key], dict):
+            merged[key] = merge_dicts(merged[key], value)
+    return merged
 
 
 # Reserved keywords that expand to all datasets in the corresponding archive.

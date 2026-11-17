@@ -393,7 +393,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                     )
 
                     # Derived after the log handler is attached, so the seed
-                    # lands in this model's own log, and before load_model,
+                    # lands in this model's own log, and before the model is built,
                     # because weight init draws from the global torch stream.
                     model_seed = boundary_seed(
                         dataset_seed,
@@ -1014,9 +1014,12 @@ def _build_model(entry: dict, device: str, save_path: Path) -> ModelBase:
     """
     Construct or reload the model a resolved ``models`` entry names.
 
-    Without ``model_ckpt_path`` the class comes from
-    :data:`~experiment_runner.lookups.MODELS`, so a ``class_path`` model loaded
-    by the config check is built like a built-in.
+    The class comes from :data:`~experiment_runner.lookups.MODELS`, so a
+    ``class_path`` model loaded by the config check is built like a built-in. A
+    checkpoint with a config file beside it is rebuilt from that file, and an
+    entry ``init_params`` value that contradicts it raises; keys the entry does
+    not set are not conflicts. A checkpoint without one is loaded into a model
+    built from the entry.
 
     Parameters
     ----------
@@ -1031,15 +1034,47 @@ def _build_model(entry: dict, device: str, save_path: Path) -> ModelBase:
     -------
     ModelBase
         The configured model.
+
+    Raises
+    ------
+    ValueError
+        If the entry's ``init_params`` contradict the checkpoint's config file.
     """
-    if "model_ckpt_path" in entry:
-        # shortcut: load_model still resolves a checkpoint's class from the package
-        # MODELS catalog or class_path itself; pass the runner's class once it
-        # takes one.
-        return load_model(entry, device, save_path=save_path)
     model_class = MODELS[entry["model"].lower()]
     params = entry.get("init_params")
     params = dict_to_args(params, model_class) if params else {}
+    if "model_ckpt_path" in entry:
+        checkpoint = Path(entry["model_ckpt_path"])
+        sidecar = ModelBase.config_path_for(checkpoint)
+        has_sidecar = sidecar.is_file()
+        model = load_model(
+            checkpoint,
+            model_class if has_sidecar else model_class(**params),
+            device=device,
+            save_path=save_path,
+        )
+        # Read from the file rather than _init_params, which a class that does
+        # not record its arguments leaves empty.
+        recorded = (
+            json.loads(sidecar.read_text()).get("init_params") or {}
+            if has_sidecar
+            else {}
+        )
+        conflicts = [
+            f"{key}: {value!r} (checkpoint: {recorded[key]!r})"
+            for key, value in params.items()
+            if key in recorded and recorded[key] != value
+        ]
+        if conflicts:
+            raise ValueError(
+                f"init_params of model {entry['model']!r} contradict "
+                f"{sidecar.name}, which the weights were trained with: "
+                f"{'; '.join(conflicts)}. num_classes, in_channels and "
+                "output_activation are taken from the dataset when not set, so "
+                "set them to the checkpoint's values, or point model_ckpt_path at "
+                "a checkpoint trained on this dataset."
+            )
+        return model.configure(name=entry["model"])
     model = model_class(**params)
     model.configure(device=device, save_path=save_path, name=entry["model"])
     logger.info("Built %s from the MODELS table (no checkpoint supplied).", model.name)

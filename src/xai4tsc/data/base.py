@@ -845,26 +845,31 @@ class DatasetBase(ABC):
         use_predefined_splits : bool
             Use the partition the dataset itself defines, where it has one, and
             ignore *train_split* / *val_split* / *stratify*. Only subclasses that
-            own a partition honour it - the archive's ``_TRAIN``/``_TEST`` files
+            own a partition accept it - the archive's ``_TRAIN``/``_TEST`` files
             for :class:`~xai4tsc.data.UcrUeaDataset`, the source project's
             partition for
             :class:`~xai4tsc.data.datasets.SynthMultilabelFreqDataset`. A dataset
-            with no such partition reports the request and splits normally, since
-            there is no other partition it could have served.
+            with no such partition raises, so the flag always means the
+            fractions were not used.
 
         Returns
         -------
         tuple[list, encoder]
             ``(splits, fitted_encoder)`` where *splits* is a list of
             ``(X, y, metadata)`` tuples in order ``[train, test, val]``.
+
+        Raises
+        ------
+        ValueError
+            If *use_predefined_splits* is ``True``, since this dataset defines no
+            partition of its own.
         """
         if use_predefined_splits:
-            logger.warning(
-                "'%s' defines no partition of its own, so "
-                "use_predefined_splits=True is ignored and the data is split by "
-                "the requested fractions. Pre-split data on disk is loaded with "
-                "load_saved_splits() instead.",
-                getattr(self, "name", type(self).__name__),
+            raise ValueError(
+                f"'{getattr(self, 'name', type(self).__name__)}' defines no "
+                "partition of its own, so use_predefined_splits=True cannot be "
+                "honored. Pass False to split by train_split / val_split, or load "
+                "pre-split data on disk with load_saved_splits()."
             )
         rng = resolve_rng(random_state, rng)
         sklearn_seed = int(rng.integers(2**31))

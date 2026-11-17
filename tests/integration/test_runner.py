@@ -137,7 +137,7 @@ def test_runner_with_caching(ucr_dataset_path, tmp_path, monkeypatch):
     config = _resolve_config(cache_root, "tests/_runner_cache")
     main(str(_write_config(config, tmp_path)))
 
-    split_folders = list((cache_root / "splits").glob("GunPoint_tr0.8_v0.1_s*_label_*"))
+    split_folders = list((cache_root / "splits").glob("GunPoint_*"))
     assert split_folders, "Split cache folder not created after run 1"
 
     # Record mtimes of cached split files to confirm run 2 does not recreate them.
@@ -150,7 +150,7 @@ def test_runner_with_caching(ucr_dataset_path, tmp_path, monkeypatch):
 
     mtimes_after = {f: f.stat().st_mtime for f in split_dir.iterdir()}
     assert mtimes_before == mtimes_after, (
-        "Split cache files were modified on the second run — cache was not reused"
+        "Split cache files were modified on the second run - cache was not reused"
     )
 
 
@@ -173,18 +173,14 @@ def test_runner_cache_invalidation(ucr_dataset_path, tmp_path, monkeypatch):
     config_42 = _resolve_config(cache_root, "tests/_runner_inv_42", seed=42)
     main(str(_write_config(config_42, tmp_path)))
 
-    folders_after_run1 = set(
-        (cache_root / "splits").glob("GunPoint_tr0.8_v0.1_s*_label_*")
-    )
+    folders_after_run1 = set((cache_root / "splits").glob("GunPoint_*"))
     assert folders_after_run1, "No split folder after seed-42 run"
 
-    # Run with seed 99 — legacy_prng will differ → different folder name
+    # Run with seed 99 — the split seed differs, so does the hash
     config_99 = _resolve_config(cache_root, "tests/_runner_inv_99", seed=99)
     main(str(_write_config(config_99, tmp_path)))
 
-    folders_after_run2 = set(
-        (cache_root / "splits").glob("GunPoint_tr0.8_v0.1_s*_label_*")
-    )
+    folders_after_run2 = set((cache_root / "splits").glob("GunPoint_*"))
     new_folders = folders_after_run2 - folders_after_run1
 
     assert new_folders, "No new split folder created for seed-99 run"

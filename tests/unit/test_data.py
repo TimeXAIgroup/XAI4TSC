@@ -368,20 +368,14 @@ def test_local_dataset_max_samples_restricts_in_split(tmp_path):
 
 
 @pytest.mark.unit
-def test_a_dataset_without_a_partition_reports_the_request_and_splits(tmp_path, caplog):
-    # `use_predefined_splits` is meaningful only for a dataset that owns a
-    # partition. A local one does not, so say so rather than drop it silently -
-    # and still return a usable split, since there is no other partition that
-    # could have been served.
+def test_a_dataset_without_a_partition_refuses_predefined_splits(tmp_path):
+    # Splitting by the fractions anyway would make the flag lie, and the runner's
+    # split-cache key drops the fractions whenever the flag is set. The message
+    # points at the package call that loads pre-split data, not at a config key.
     _write_numpy_dataset(tmp_path)
     ds = LocalDataset(tmp_path, name="my_ecg")
-    with caplog.at_level("WARNING", logger="xai4tsc.data.base"):
-        splits, _ = ds.split(train_split=0.8, val_split=0.1, use_predefined_splits=True)
-    assert "defines no partition of its own" in caplog.text
-    # The message points at the package call that does load pre-split data, not
-    # at the config key a runner spells that with.
-    assert "load_saved_splits" in caplog.text
-    assert len(splits) == 3
+    with pytest.raises(ValueError, match="load_saved_splits"):
+        ds.split(train_split=0.8, val_split=0.1, use_predefined_splits=True)
 
 
 # ── _pad_variable_length ────────────────────────────────────────────────────────

@@ -32,7 +32,7 @@ results_rel_path: null      # REQUIRED in your own config, e.g. "./experiments/r
 #   {cache_path}/
 #     ucr/      ← raw UCR dataset downloads (one sub-folder per dataset name)
 #     splits/   ← processed train/val/test splits
-#       {dataset}_{params}/  ← folder name encodes all split parameters
+#       {dataset}_{hash}/  ← hash of every split parameter, listed in params.json
 #
 cache_path: null
 
@@ -106,8 +106,8 @@ data_config:
                                   # val_split and stratify: the official _TRAIN.ts/_TEST.ts files for
                                   # UCR/UEA (no validation split, so early stopping monitors training
                                   # loss), or the other published splits of dataset that ship one.
-                                  # A dataset with no splits of its own reports the request
-                                  # and splits by the fractions instead.
+                                  # A dataset with no splits of its own (a local `path`) fails
+                                  # with an error.
     skip_dataset: false     # skip the dataset entirely (no split, train, explain, or evaluate)
     skip_models: false      # split only; skip train, explain, and evaluate
     skip_explainers: false  # split and train only; skip explain and evaluate

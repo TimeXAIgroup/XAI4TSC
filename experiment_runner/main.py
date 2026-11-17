@@ -15,6 +15,7 @@ import argparse
 import copy
 import dataclasses
 import gc
+import json
 import logging
 import sys
 from datetime import datetime
@@ -43,7 +44,11 @@ from xai4tsc.utils import resolve_rng
 from xai4tsc.utils.utils import dict_to_args
 from xai4tsc.xai import is_multi_target
 
-from .cache import get_dataset_cache_dir, get_split_cache_path
+from .cache import (
+    get_dataset_cache_dir,
+    get_split_cache_path,
+    split_cache_params,
+)
 from .config import (
     ConfigIssues,
     config_resolve,
@@ -277,22 +282,11 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                 use_predefined_splits = dataset["use_predefined_splits"]
                 ds = _build_dataset(dataset, cache_dir)
 
+                cache_params = split_cache_params(dataset, split_seed)
                 split_cache = get_split_cache_path(
                     cache_path if reproducible else None,
                     dataset["dataset"],
-                    dataset["train_split"],
-                    dataset["val_split"],
-                    split_seed,
-                    dataset["encode"],
-                    allow_padding=dataset["allow_padding"],
-                    allow_imputation=dataset["allow_imputation"],
-                    max_samples=dataset.get("max_samples"),
-                    sample_strategy=dataset["sample_strategy"],
-                    max_series_length=dataset.get("max_series_length"),
-                    series_position=dataset["series_position"],
-                    stratify=dataset["stratify"],
-                    use_predefined_splits=use_predefined_splits,
-                    path=dataset.get("path") or None,
+                    cache_params,
                 )
                 split_dir = split_cache / "splits" if split_cache else None
                 if split_dir and split_dir.exists():
@@ -313,6 +307,9 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                     if split_cache:
                         logger.info("Saving splits to cache: %s", split_cache)
                         ds.save_splits(split_cache)
+                        (split_dir / "params.json").write_text(
+                            json.dumps(cache_params, indent=2, sort_keys=True)
+                        )
 
             train_data, train_labels = splits[0][0], splits[0][1]
             test_data, test_labels = splits[1][0], splits[1][1]

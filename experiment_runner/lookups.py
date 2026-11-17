@@ -450,8 +450,7 @@ def build_encoder(name: str | None, params: dict | None = None) -> object:
     Return a fresh encoder for the config value *name*.
 
     The runner keeps the string as well as the object, because the split-cache
-    directory name is built from it
-    (:func:`~experiment_runner.cache.get_split_cache_path`).
+    key is hashed from it (:func:`~experiment_runner.cache.split_cache_params`).
 
     Parameters
     ----------

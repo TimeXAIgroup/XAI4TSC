@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 import torch
 
+from ..models.base import predict_probs
 from ..xai._types import DataType, Domain
 from .base import EvaluatorBase
 
@@ -48,7 +49,7 @@ def _zero_replacement(baseline: float) -> Callable:
 
 
 def _perturbation_curve(
-    model: object,
+    model: nn.Module,
     x_batch: np.ndarray,
     y_batch: np.ndarray,
     a_batch: np.ndarray,
@@ -65,8 +66,9 @@ def _perturbation_curve(
 
     Parameters
     ----------
-    model :
-        A model exposing ``predict(x) -> (classes, probs)``.
+    model : torch.nn.Module
+        Any module returning logits; its probabilities come from
+        :func:`~xai4tsc.models.base.predict_probs`. It is put in eval mode.
     x_batch : np.ndarray
         Time-domain inputs ``(B, C, T)``.
     y_batch : np.ndarray
@@ -96,6 +98,9 @@ def _perturbation_curve(
         *collect_frames* is set (keys ``time``, ``coeffs``, ``relevance``,
         ``prediction``).
     """
+    # A caller of an evaluator's own evaluate() may pass a model in train mode,
+    # where dropout and batch norm would move every point of the curve.
+    model.eval()
     coeffs = transform.forward(torch.as_tensor(x_batch, dtype=torch.float32))
     coeffs = coeffs.cpu().numpy()
     coeff_shape = coeffs.shape
@@ -125,8 +130,8 @@ def _perturbation_curve(
         if torch.is_complex(recon):
             recon = recon.real
         recon = recon.cpu().numpy().reshape(x_batch.shape).astype(np.float32)
-        _, probs = model.predict(recon)
-        preds.append(np.asarray(probs)[np.arange(batch_size), y_batch])
+        probs = predict_probs(model, recon)
+        preds.append(probs[np.arange(batch_size), y_batch])
         if collect_frames:
             time_frames.append(recon[frame_sample])
             coeff_frames.append(perturbed.reshape(coeff_shape)[frame_sample])
@@ -152,7 +157,7 @@ def _perturbation_curve(
 def _render_animation(
     metric: object,
     animation_cls: type,
-    model: object,
+    model: nn.Module,
     x_batch: np.ndarray,
     y_batch: np.ndarray,
     a_batch: np.ndarray,
@@ -268,7 +273,7 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
 
     def animate(
         self,
-        model: object,
+        model: nn.Module,
         x_batch: np.ndarray,
         y_batch: np.ndarray,
         a_batch: np.ndarray,
@@ -281,8 +286,8 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
 
         Parameters
         ----------
-        model :
-            A model exposing ``predict(x) -> (classes, probs)``.
+        model : torch.nn.Module
+            Any module returning logits.
         x_batch, y_batch, a_batch : np.ndarray
             Time-domain inputs, target classes, and attributions (complex
             attributions are reduced to magnitude).

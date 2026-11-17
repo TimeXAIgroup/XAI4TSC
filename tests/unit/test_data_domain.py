@@ -31,13 +31,6 @@ class _TinyNet(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.fc(x.flatten(1))
 
-    def predict(self, x):
-        with torch.no_grad():
-            p = torch.softmax(
-                self(torch.as_tensor(np.asarray(x), dtype=torch.float32)), 1
-            ).numpy()
-        return p.argmax(1), p
-
 
 def _explain(method, params, data_domain):
     data = np.random.default_rng(0).standard_normal((3, 1, 33)).astype(np.float32)

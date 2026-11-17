@@ -615,11 +615,7 @@ class ModelBase(nn.Module, ABC):
 
     # ── Inference ───────────────────────────────────────────────────────────
 
-    def count_params(self) -> int:
-        """Return the number of trainable parameters."""
-        return sum(p.numel() for p in self.parameters() if p.requires_grad)
-
-    def predict(self, data: np.ndarray, labels: np.ndarray = None) -> tuple:
+    def predict(self, data: np.ndarray, labels: np.ndarray | None = None) -> tuple:
         """
         Run inference on a numpy array.
 
@@ -628,7 +624,9 @@ class ModelBase(nn.Module, ABC):
         data : np.ndarray
             Shape ``(n_samples, n_channels, n_timesteps)``.
         labels : np.ndarray, optional
-            Ground-truth labels for accuracy logging.
+            Ground-truth class indices for accuracy logging. 2-D (multi-hot)
+            labels are not logged: one argmax per sample has no accuracy
+            against several true classes.
 
         Returns
         -------
@@ -640,7 +638,7 @@ class ModelBase(nn.Module, ABC):
         # is a true probability distribution (argmax is unchanged by softmax).
         out_probs = predict_probs(self, data)
         out_classes = np.argmax(out_probs, axis=1)
-        if labels is not None:
+        if labels is not None and np.ndim(labels) == 1:
             accuracy = sum(out_classes == labels) / len(labels)
             logger.info("Prediction accuracy: %s", accuracy)
         return out_classes, out_probs

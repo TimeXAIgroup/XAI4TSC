@@ -40,13 +40,6 @@ class _TinyNet(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.fc(x.flatten(1))
 
-    def predict(self, x):
-        with torch.no_grad():
-            p = torch.softmax(
-                self(torch.as_tensor(np.asarray(x), dtype=torch.float32)), 1
-            ).numpy()
-        return p.argmax(1), p
-
 
 def _explain(method, params, data, labels, model):
     return _get_explanation(
@@ -197,6 +190,24 @@ def test_frequency_perturbation_aoc_mode():
     assert isinstance(res, list)
     assert len(res) == 3
     assert all(np.isfinite(r) for r in res)
+
+
+@pytest.mark.unit
+def test_frequency_perturbation_puts_the_model_in_eval_mode():
+    # evaluate() sets eval mode, but an evaluator's own evaluate() can be called
+    # directly with a model still in train mode; dropout would then move every
+    # point of the curve from one call to the next.
+    data = np.random.default_rng(5).standard_normal((3, 1, 32)).astype(np.float32)
+    labels = np.array([0, 1, 0], dtype=np.int64)
+    model = nn.Sequential(nn.Dropout(0.5), _TinyNet(1, 32, 2)).eval()
+    exp = _explain("frequency", {}, data, labels, model)
+    metric = FrequencyEvaluator(features_in_step=4)
+
+    first = metric.evaluate(model.train(), exp, data, labels)
+    second = metric.evaluate(model.train(), exp, data, labels)
+
+    assert not model.training
+    np.testing.assert_array_equal(first, second)
 
 
 # ── TimeFrequency metrics ─────────────────────────────────────────────────────

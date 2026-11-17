@@ -37,13 +37,6 @@ class _TinyNet(nn.Module):
     def forward(self, x):
         return self.fc(x.flatten(1))
 
-    def predict(self, x):
-        with torch.no_grad():
-            p = torch.softmax(
-                self(torch.as_tensor(np.asarray(x), dtype=torch.float32)), 1
-            ).numpy()
-        return p.argmax(1), p
-
 
 # ── frame collection ──────────────────────────────────────────────────────────
 

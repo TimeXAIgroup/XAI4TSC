@@ -34,12 +34,6 @@ class _TinyNet(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.fc(x.flatten(1))
 
-    def predict(self, x):
-        with torch.no_grad():
-            logits = self(torch.as_tensor(np.asarray(x), dtype=torch.float32))
-            probs = torch.softmax(logits, dim=1).numpy()
-        return probs.argmax(1), probs
-
 
 def _exp(exp_values: np.ndarray, domain: Domain) -> Explanation:
     """Build a minimal Explanation carrying only what the detectors read."""

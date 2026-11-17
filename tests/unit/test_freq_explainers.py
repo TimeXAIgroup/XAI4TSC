@@ -41,12 +41,6 @@ class _TinyNet(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.fc(x.flatten(1))
 
-    def predict(self, x):
-        with torch.no_grad():
-            logits = self(torch.as_tensor(np.asarray(x), dtype=torch.float32))
-            probs = torch.softmax(logits, dim=1).numpy()
-        return probs.argmax(1), probs
-
 
 def _make_exp(data: np.ndarray) -> Explanation:
     n = data.shape[0]
@@ -294,12 +288,6 @@ class _FFTBinModel(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         power = torch.fft.rfft(x, dim=-1)[..., self.k0].abs().pow(2).sum(1)
         return torch.stack([torch.zeros_like(power), self.scale * power], dim=1)
-
-    def predict(self, x):
-        with torch.no_grad():
-            logits = self(torch.as_tensor(np.asarray(x), dtype=torch.float32))
-            probs = torch.softmax(logits, dim=1).numpy()
-        return probs.argmax(1), probs
 
 
 @pytest.mark.unit

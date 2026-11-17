@@ -984,6 +984,22 @@ def test_predict_probs_matches_model_base_predict():
 
 
 @pytest.mark.unit
+def test_predict_with_multi_hot_labels_skips_the_accuracy(caplog):
+    # One argmax per sample has no accuracy against several true classes; the
+    # comparison used to raise on the shape mismatch.
+    model = FCN(in_channels=1, num_classes=3, output_activation="sigmoid")
+    data = np.random.default_rng(0).standard_normal((4, 1, 16)).astype(np.float32)
+    labels = np.array([[1, 0, 1], [0, 1, 0], [1, 1, 0], [0, 0, 1]])
+
+    with caplog.at_level("INFO", logger="xai4tsc.models.base"):
+        classes, probs = model.predict(data, labels)
+        model.predict(data, labels.argmax(axis=1))
+
+    assert classes.shape == (4,) and probs.shape == (4, 3)
+    assert caplog.text.count("Prediction accuracy") == 1, "1-D labels still log"
+
+
+@pytest.mark.unit
 def test_predict_probs_works_on_a_bare_nn_module():
     """The point of the helper: no ModelBase, so no .predict to call."""
     bare = nn.Sequential(nn.Flatten(), nn.Linear(16, 3))

@@ -1,11 +1,19 @@
 """Unit tests for the loss and optimizer contract of ``ModelBase.train_model``."""
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
 from torch import nn, optim
+from torch.utils.data import DataLoader, TensorDataset
 
-from xai4tsc.models.base import _batch_accuracy_counts, _batches, _target_tensor
+from xai4tsc.models.base import (
+    _batch_accuracy_counts,
+    _loader,
+    _target_tensor,
+    predict_probs,
+)
 from xai4tsc.models.models import FCN
 
 _TINY_FCN = {
@@ -55,8 +63,7 @@ def test_early_stopping_does_not_depend_on_save_best(tmp_path, caplog, save_best
     data, labels = _batch()
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
         _model(tmp_path).train_model(
-            data,
-            labels,
+            (data, labels),
             epochs=12,
             batchsize=8,
             patience=3,
@@ -73,8 +80,7 @@ def test_min_delta_decides_what_counts_as_an_improvement(tmp_path, caplog):
     data, labels = _batch()
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
         _model(tmp_path).train_model(
-            data,
-            labels,
+            (data, labels),
             epochs=12,
             batchsize=8,
             patience=3,
@@ -91,8 +97,7 @@ def test_a_negative_min_delta_still_stops_early(tmp_path, caplog):
     data, labels = _batch()
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
         _model(tmp_path).train_model(
-            data,
-            labels,
+            (data, labels),
             epochs=12,
             batchsize=8,
             patience=3,
@@ -111,10 +116,10 @@ def test_the_default_loss_trains_exactly_as_the_explicit_one(tmp_path):
     # `None` must be indistinguishable from what the whitelist used to build.
     data, labels = _batch()
     torch.manual_seed(0)
-    default = _model(tmp_path / "a").train_model(data, labels, **_HP)
+    default = _model(tmp_path / "a").train_model((data, labels), **_HP)
     torch.manual_seed(0)
     explicit = _model(tmp_path / "b").train_model(
-        data, labels, loss_func=nn.CrossEntropyLoss(), **_HP
+        (data, labels), loss_func=nn.CrossEntropyLoss(), **_HP
     )
     for left, right in zip(
         default.state_dict().values(), explicit.state_dict().values(), strict=True
@@ -127,9 +132,9 @@ def test_a_weighted_loss_is_accepted_and_changes_the_training(tmp_path):
     data, labels = _batch()
     weighted = nn.CrossEntropyLoss(weight=torch.tensor([1.0, 5.0]))
     torch.manual_seed(0)
-    a = _model(tmp_path / "a").train_model(data, labels, **_HP)
+    a = _model(tmp_path / "a").train_model((data, labels), **_HP)
     torch.manual_seed(0)
-    b = _model(tmp_path / "b").train_model(data, labels, loss_func=weighted, **_HP)
+    b = _model(tmp_path / "b").train_model((data, labels), loss_func=weighted, **_HP)
     assert any(
         not torch.equal(x, y)
         for x, y in zip(a.state_dict().values(), b.state_dict().values(), strict=True)
@@ -143,7 +148,7 @@ def test_an_index_loss_against_per_output_targets_raises(tmp_path):
     # softmax, and optimises a different objective without complaint.
     data, labels = _batch(n_classes=3, multi_label=True)
     with pytest.raises(ValueError, match="bcewithlogits"):
-        _model(tmp_path, n_classes=3).train_model(data, labels, **_HP)
+        _model(tmp_path, n_classes=3).train_model((data, labels), **_HP)
 
 
 @pytest.mark.unit
@@ -155,7 +160,7 @@ def test_a_mismatched_loss_raises_before_the_first_epoch(tmp_path, caplog):
         pytest.raises(ValueError, match="cannot score this model's output"),
     ):
         _model(tmp_path).train_model(
-            data, labels, loss_func=nn.BCEWithLogitsLoss(), **_HP
+            (data, labels), loss_func=nn.BCEWithLogitsLoss(), **_HP
         )
     assert "Epoch" not in caplog.text, "it must fail before any epoch runs"
 
@@ -165,7 +170,7 @@ def test_a_weight_of_the_wrong_length_raises_before_the_first_epoch(tmp_path):
     data, labels = _batch()
     wrong = nn.CrossEntropyLoss(weight=torch.tensor([1.0, 2.0, 3.0]))  # 2 classes
     with pytest.raises(ValueError, match="cannot score this model's output"):
-        _model(tmp_path).train_model(data, labels, loss_func=wrong, **_HP)
+        _model(tmp_path).train_model((data, labels), loss_func=wrong, **_HP)
 
 
 @pytest.mark.unit
@@ -175,7 +180,7 @@ def test_per_output_targets_train_with_bcewithlogits(tmp_path, caplog):
     data, labels = _batch(n_classes=3, multi_label=True)
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
         model = _model(tmp_path, n_classes=3).train_model(
-            data, labels, loss_func=nn.BCEWithLogitsLoss(), **_HP
+            (data, labels), loss_func=nn.BCEWithLogitsLoss(), **_HP
         )
     assert model.best_epoch is not None
     assert "bit_acc" in caplog.text, "a per-output accuracy must say so"
@@ -220,9 +225,43 @@ def test_a_square_batch_no_longer_reports_above_one_hundred_percent():
 def test_batches_cover_every_sample_with_a_short_last_batch():
     data = torch.arange(10.0).reshape(10, 1, 1)
     targets = torch.arange(10)
-    batches = list(_batches((data, targets), 4, torch.device("cpu")))
+    batches = list(_loader((data, targets), 4, torch.device("cpu")))
     assert [len(x) for x, _ in batches] == [4, 4, 2]
     assert torch.equal(torch.cat([y for _, y in batches]), targets)
+
+
+@pytest.mark.unit
+def test_iterating_the_loader_leaves_the_global_torch_stream_alone():
+    # A DataLoader seeds each iteration from a generator; without its own, it
+    # draws from the global stream and shifts every later dropout mask.
+    loader = _loader((torch.zeros(10, 1, 1),), 4, torch.device("cpu"))
+    torch.manual_seed(0)
+    expected = torch.rand(1)
+    torch.manual_seed(0)
+    for _ in range(2):
+        list(loader)
+    assert torch.equal(torch.rand(1), expected)
+
+
+@pytest.mark.unit
+def test_batched_predict_probs_matches_one_pass(tmp_path):
+    data = np.random.default_rng(0).standard_normal((10, 1, 32)).astype("float32")
+    model = _model(tmp_path).eval()
+    np.testing.assert_allclose(
+        predict_probs(model, data, batchsize=4), predict_probs(model, data), rtol=1e-6
+    )
+
+
+@pytest.mark.unit
+def test_batched_predict_probs_takes_reversed_views_and_empty_data(tmp_path):
+    data = np.random.default_rng(0).standard_normal((10, 1, 32)).astype("float32")
+    model = _model(tmp_path).eval()
+    np.testing.assert_allclose(
+        predict_probs(model, data[:, :, ::-1], batchsize=4),
+        predict_probs(model, data[:, :, ::-1].copy()),
+        rtol=1e-6,
+    )
+    assert predict_probs(model, data[:0], batchsize=4).shape == (0, 2)
 
 
 @pytest.mark.unit
@@ -234,7 +273,8 @@ def test_validation_loss_is_the_mean_per_sample_over_a_short_last_batch(tmp_path
     targets = torch.tensor([0, 1] * 5)
     model = _model(tmp_path)
     loss_func = nn.CrossEntropyLoss()
-    got = model._validation_loss((data, targets), loss_func, 4, torch.device("cpu"))
+    cpu = torch.device("cpu")
+    got = model._validation_loss(_loader((data, targets), 4, cpu), loss_func, cpu)
     with torch.no_grad():
         expected = loss_func(model(data), targets).item()
     assert got == pytest.approx(expected, rel=1e-6)
@@ -245,13 +285,10 @@ def _trained_state(tmp_path, device, data_on_device):
     torch.manual_seed(0)
     model = FCN(**_TINY_FCN).configure(device=device, save_path=tmp_path / str(device))
     model.train_model(
-        data,
-        labels,
-        data_val=data,
-        labels_val=labels,
+        (data, labels),
+        val=(data, labels),
         data_on_device=data_on_device,
-        # 16 samples in batches of 3: the pinned buffers are reused and the last
-        # batch is short.
+        # 16 samples in batches of 3: the last batch is short.
         **{**_HP, "batchsize": 3},
     )
     return {k: v.cpu() for k, v in model.state_dict().items()}
@@ -347,10 +384,10 @@ def test_auto_keeps_data_on_the_cpu_on_a_cpu_device(tmp_path):
 def test_the_default_optimizer_trains_exactly_as_adam(tmp_path):
     data, labels = _batch()
     torch.manual_seed(0)
-    default = _model(tmp_path / "a").train_model(data, labels, **_HP)
+    default = _model(tmp_path / "a").train_model((data, labels), **_HP)
     torch.manual_seed(0)
     explicit = _model(tmp_path / "b").train_model(
-        data, labels, optimizer=optim.Adam, **_HP
+        (data, labels), optimizer=optim.Adam, **_HP
     )
     for left, right in zip(
         default.state_dict().values(), explicit.state_dict().values(), strict=True
@@ -362,7 +399,7 @@ def test_the_default_optimizer_trains_exactly_as_adam(tmp_path):
 def test_an_optimizer_class_is_constructed_with_the_learn_rate(tmp_path):
     data, labels = _batch()
     model = _model(tmp_path)
-    model.train_model(data, labels, optimizer=optim.SGD, learn_rate=0.05, **_HP)
+    model.train_model((data, labels), optimizer=optim.SGD, learn_rate=0.05, **_HP)
     # Nothing in the repo exercised a non-Adam optimizer before this.
     assert model.best_epoch is not None
 
@@ -373,7 +410,7 @@ def test_a_factory_carries_its_constructor_arguments(tmp_path):
 
     data, labels = _batch()
     model = _model(tmp_path)
-    model.train_model(data, labels, optimizer=partial(optim.SGD, momentum=0.9), **_HP)
+    model.train_model((data, labels), optimizer=partial(optim.SGD, momentum=0.9), **_HP)
     assert model.best_epoch is not None
 
 
@@ -385,6 +422,78 @@ def test_an_optimizer_instance_is_used_and_reports_that_learn_rate_is_ignored(
     model = _model(tmp_path)
     instance = optim.SGD(model.parameters(), lr=0.123)
     with caplog.at_level("WARNING", logger="xai4tsc.models.base"):
-        model.train_model(data, labels, optimizer=instance, learn_rate=0.001, **_HP)
+        model.train_model((data, labels), optimizer=instance, learn_rate=0.001, **_HP)
     assert "does not apply" in caplog.text
     assert "0.123" in caplog.text, "the lr actually in force must be recorded"
+
+
+# ── a DataLoader in place of (data, labels) ──────────────────────────────────
+
+
+def _as_loader(data, labels, batchsize=8):
+    tensors = (torch.from_numpy(data), _target_tensor(labels))
+    return DataLoader(TensorDataset(*tensors), batch_size=batchsize)
+
+
+@pytest.mark.unit
+def test_a_loader_trains_and_evaluates_like_the_tuple(tmp_path):
+    data, labels = _batch()
+    results = []
+    for name, batches in [
+        ("tuple", (data, labels)),
+        ("loader", _as_loader(data, labels)),
+    ]:
+        torch.manual_seed(0)
+        model = _model(tmp_path / name)
+        model.train_model(batches, val=batches, **_HP)
+        results.append((model.state_dict(), model.evaluate_model(batches)))
+    (weights_a, summary_a), (weights_b, summary_b) = results
+    for key in weights_a:
+        assert torch.equal(weights_a[key], weights_b[key]), key
+    assert summary_a == pytest.approx(summary_b, nan_ok=True)
+
+
+@pytest.mark.unit
+def test_an_array_option_set_with_a_loader_warns(tmp_path):
+    data, labels = _batch()
+    loader = _as_loader(data, labels)
+    with pytest.warns(UserWarning, match="batchsize only applies"):
+        _model(tmp_path / "a").train_model(loader, **{**_HP, "batchsize": 4})
+    with pytest.warns(UserWarning, match="batchsize only applies"):
+        _model(tmp_path / "b").evaluate_model(loader, batchsize=4)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*only appl")
+        # Left at their defaults, or with a tuple to shape, they say nothing.
+        _model(tmp_path / "c").train_model(loader)
+        _model(tmp_path / "d").train_model(loader, val=(data, labels), batchsize=4)
+
+
+@pytest.mark.unit
+def test_bare_arrays_are_refused(tmp_path):
+    data, labels = _batch()
+    with pytest.raises(TypeError, match=r"DataLoader or a \(data, labels\) tuple"):
+        _model(tmp_path).train_model(data, labels)
+
+
+@pytest.mark.unit
+def test_a_float64_loader_trains(tmp_path):
+    # numpy makes float64 by default, so this is the loader a user builds first.
+    data, labels = _batch()
+    loader = DataLoader(
+        TensorDataset(
+            torch.from_numpy(data.astype(np.float64)), _target_tensor(labels)
+        ),
+        batch_size=8,
+    )
+    _model(tmp_path).train_model(loader, val=loader, **_HP)
+
+
+@pytest.mark.unit
+def test_a_mismatched_validation_tuple_fails_before_training(tmp_path, caplog):
+    data, labels = _batch()
+    with (
+        caplog.at_level("INFO", logger="xai4tsc.models.base"),
+        pytest.raises(AssertionError, match="Size mismatch"),
+    ):
+        _model(tmp_path).train_model((data, labels), val=(data, labels[:5]), **_HP)
+    assert "Epoch" not in caplog.text

@@ -801,7 +801,7 @@ def test_training_from_scratch_numbers_epochs_from_one(tmp_path):
     model = _build(_TINY_FCN, device="cpu", save_path=tmp_path)
     data, labels = _tiny_batch()
 
-    model.train_model(data, labels, **_TRAIN_HP)
+    model.train_model((data, labels), **_TRAIN_HP)
 
     # The surviving checkpoint is the *best* epoch, which may be 1 or 2 - the
     # point is that it is numbered within this call's budget.
@@ -817,12 +817,12 @@ def test_resumed_training_continues_the_epoch_count(tmp_path):
     first.mkdir()
     model = _build(_TINY_FCN, device="cpu", save_path=first)
     data, labels = _tiny_batch()
-    model.train_model(data, labels, **_TRAIN_HP)
+    model.train_model((data, labels), **_TRAIN_HP)
     checkpoint = next(first.glob("FCN_epoch_*.pt"))
 
     second = tmp_path / "second"
     resumed = load_model(checkpoint, FCN, save_path=second)
-    resumed.train_model(data, labels, **_TRAIN_HP)
+    resumed.train_model((data, labels), **_TRAIN_HP)
 
     assert resumed.best_epoch > model.best_epoch, "a resumed run must not restart"
     assert [f.name for f in second.glob("*.pt")] == [
@@ -837,7 +837,7 @@ def test_explicit_start_epoch_overrides_the_checkpoint(tmp_path):
     model = _build(_TINY_FCN, device="cpu", save_path=tmp_path)
     data, labels = _tiny_batch()
 
-    model.train_model(data, labels, **_TRAIN_HP, start_epoch=100)
+    model.train_model((data, labels), **_TRAIN_HP, start_epoch=100)
 
     assert model.best_epoch in (101, 102)
     assert list(tmp_path.glob("FCN_epoch_10*.pt"))
@@ -935,7 +935,7 @@ def test_writing_without_a_destination_raises(method):
     # evaluate_model takes only the batch size; the rest describes training.
     kwargs = _TRAIN_HP if method == "train_model" else {"batchsize": 8}
     with pytest.raises(ValueError, match="No save_path set"):
-        getattr(model, method)(data, labels, **kwargs)
+        getattr(model, method)((data, labels), **kwargs)
 
 
 @pytest.mark.unit
@@ -945,8 +945,8 @@ def test_directly_built_model_writes_files_named_after_its_class(tmp_path):
     model = FCN(in_channels=1, num_classes=2)
     data, labels = _tiny_batch()
 
-    model.train_model(data, labels, **_TRAIN_HP, save_path=tmp_path)
-    model.evaluate_model(data, labels, batchsize=8)
+    model.train_model((data, labels), **_TRAIN_HP, save_path=tmp_path)
+    model.evaluate_model((data, labels), batchsize=8)
 
     written = sorted(f.name for f in tmp_path.iterdir())
     assert not [f for f in written if f.startswith("None")], written
@@ -1046,10 +1046,10 @@ def test_summary_reports_pos_neg_only_for_a_binary_model(tmp_path):
     data = np.random.default_rng(0).standard_normal((12, 1, 32)).astype("float32")
 
     binary = FCN(in_channels=1, num_classes=2).evaluate_model(
-        data, np.array([0, 1] * 6), batchsize=4, save_path=tmp_path / "binary"
+        (data, np.array([0, 1] * 6)), batchsize=4, save_path=tmp_path / "binary"
     )
     multi = FCN(in_channels=1, num_classes=3).evaluate_model(
-        data, np.array([0, 1, 2] * 4), batchsize=4, save_path=tmp_path / "multi"
+        (data, np.array([0, 1, 2] * 4)), batchsize=4, save_path=tmp_path / "multi"
     )
 
     assert {"pos", "neg"} <= set(binary)
@@ -1070,7 +1070,7 @@ def test_per_class_results_are_written_for_every_problem(tmp_path):
     labels = np.array([0, 1, 2] * 4)
 
     FCN(in_channels=1, num_classes=3).evaluate_model(
-        data, labels, batchsize=4, save_path=tmp_path, class_names=["a", "b", "c"]
+        (data, labels), batchsize=4, save_path=tmp_path, class_names=["a", "b", "c"]
     )
 
     csv = next(tmp_path.glob("*_test_per_class.csv"))
@@ -1092,7 +1092,7 @@ def test_the_per_class_table_reports_each_class_its_own_accuracy(tmp_path):
     labels = np.array([0, 1, 2] * 4)
 
     FCN(in_channels=1, num_classes=3).evaluate_model(
-        data, labels, batchsize=4, save_path=tmp_path
+        (data, labels), batchsize=4, save_path=tmp_path
     )
 
     csv = next(tmp_path.glob("*_test_per_class.csv"))
@@ -1113,11 +1113,10 @@ def test_both_formulations_report_the_same_per_class_columns(tmp_path):
     data = np.random.default_rng(2).standard_normal((12, 1, 32)).astype("float32")
 
     FCN(in_channels=1, num_classes=3).evaluate_model(
-        data, np.array([0, 1, 2] * 4), batchsize=4, save_path=tmp_path / "single"
+        (data, np.array([0, 1, 2] * 4)), batchsize=4, save_path=tmp_path / "single"
     )
     FCN(in_channels=1, num_classes=3, output_activation="sigmoid").evaluate_model(
-        data,
-        np.array([[1, 0, 1], [0, 1, 1], [1, 1, 0], [0, 0, 0]] * 3),
+        (data, np.array([[1, 0, 1], [0, 1, 1], [1, 1, 0], [0, 0, 0]] * 3)),
         batchsize=4,
         save_path=tmp_path / "multi",
     )
@@ -1135,8 +1134,7 @@ def test_class_names_of_the_wrong_length_are_reported_and_ignored(tmp_path, capl
 
     with caplog.at_level("WARNING", logger="xai4tsc.models.base"):
         FCN(in_channels=1, num_classes=2).evaluate_model(
-            data,
-            np.array([0, 1] * 4),
+            (data, np.array([0, 1] * 4)),
             batchsize=4,
             save_path=tmp_path,
             class_names=["only", "three", "names"],
@@ -1205,20 +1203,17 @@ def test_macro_averages_over_the_classes_that_define_a_rate():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    ("kwargs", "missing"),
-    [({"data_val": True}, "labels_val"), ({"labels_val": True}, "data_val")],
-)
-def test_half_a_validation_set_raises(tmp_path, kwargs, missing):
+@pytest.mark.parametrize("half", [0, 1])
+def test_half_a_validation_set_raises(tmp_path, half):
     # Dropped silently, the run selects its checkpoint on training loss while
     # the caller believes it is validating - the one thing the method's own
     # docstring warns against.
     data, labels = _tiny_batch()
-    supplied = {k: (data if k == "data_val" else labels) for k in kwargs}
+    val = (None, labels) if half == 0 else (data, None)
 
-    with pytest.raises(ValueError, match=f"without {missing}"):
+    with pytest.raises(ValueError, match="None half"):
         FCN(in_channels=1, num_classes=2).train_model(
-            data, labels, **_TRAIN_HP, save_path=tmp_path, **supplied
+            (data, labels), val, **_TRAIN_HP, save_path=tmp_path
         )
 
 
@@ -1228,12 +1223,10 @@ def test_an_empty_validation_set_raises(tmp_path):
 
     with pytest.raises(ValueError, match="empty validation set"):
         FCN(in_channels=1, num_classes=2).train_model(
-            data,
-            labels,
+            (data, labels),
             **_TRAIN_HP,
             save_path=tmp_path,
-            data_val=data[:0],
-            labels_val=labels[:0],
+            val=(data[:0], labels[:0]),
         )
 
 
@@ -1245,7 +1238,7 @@ def test_training_without_validation_data_says_what_it_monitors(tmp_path, caplog
 
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
         FCN(in_channels=1, num_classes=2).train_model(
-            data, labels, **_TRAIN_HP, save_path=tmp_path
+            (data, labels), **_TRAIN_HP, save_path=tmp_path
         )
 
     assert caplog.text.count("monitor TRAINING loss") == 1
@@ -1258,12 +1251,10 @@ def test_a_real_validation_set_still_drives_selection(tmp_path, caplog):
 
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
         FCN(in_channels=1, num_classes=2).train_model(
-            data,
-            labels,
+            (data, labels),
             **_TRAIN_HP,
             save_path=tmp_path,
-            data_val=data,
-            labels_val=labels,
+            val=(data, labels),
         )
 
     assert "val_loss" in caplog.text
@@ -1277,17 +1268,17 @@ def test_evaluating_elsewhere_does_not_move_the_models_home(tmp_path):
     home, other = tmp_path / "home", tmp_path / "other"
     data, labels = _tiny_batch()
     model = FCN(in_channels=1, num_classes=2)
-    model.train_model(data, labels, **_TRAIN_HP, save_path=home)
+    model.train_model((data, labels), **_TRAIN_HP, save_path=home)
     # Resolved, so the comparison holds where the temp dir is reached through a
     # symlink (macOS /var -> /private/var).
     assert model.save_path == home.resolve(), "training establishes the home"
 
-    model.evaluate_model(data, labels, batchsize=8, save_path=other)
+    model.evaluate_model((data, labels), batchsize=8, save_path=other)
 
     assert model.save_path == home.resolve()
     assert list(other.glob("*_test_results.csv")), "it wrote where it was told"
     # ...and with no argument at all, back to the home training established.
-    model.evaluate_model(data, labels, batchsize=8)
+    model.evaluate_model((data, labels), batchsize=8)
     assert list(home.glob("*_test_results.csv"))
 
 
@@ -1300,7 +1291,7 @@ def test_a_class_absent_from_the_test_split_scores_partially(tmp_path):
     labels = np.array([0, 1, 2] * 5)  # class 3 never appears
 
     results = FCN(in_channels=1, num_classes=4).evaluate_model(
-        data, labels, batchsize=5, save_path=tmp_path
+        (data, labels), batchsize=5, save_path=tmp_path
     )
 
     assert "partial, 3/4 classes" in results["auc"]
@@ -1322,7 +1313,7 @@ def test_the_multiclass_auc_is_sklearns_ovr_macro(tmp_path):
     labels = np.array([0, 1, 2] * 6)
     model = FCN(in_channels=1, num_classes=3)
 
-    results = model.evaluate_model(data, labels, batchsize=6, save_path=tmp_path)
+    results = model.evaluate_model((data, labels), batchsize=6, save_path=tmp_path)
 
     expected = roc_auc_score(
         labels,
@@ -1343,7 +1334,7 @@ def test_a_single_class_test_split_completes_without_a_roc(tmp_path, num_classes
     labels = np.zeros(6, dtype=np.int64)
 
     results = FCN(in_channels=1, num_classes=num_classes).evaluate_model(
-        data, labels, batchsize=3, save_path=tmp_path
+        (data, labels), batchsize=3, save_path=tmp_path
     )
 
     assert results["auc"] == "nan"
@@ -1367,10 +1358,10 @@ def test_a_degenerate_split_keeps_the_columns_of_its_problem_type(
     labels = np.arange(12) % num_classes
 
     healthy = model.evaluate_model(
-        data, labels, batchsize=4, save_path=tmp_path / "healthy"
+        (data, labels), batchsize=4, save_path=tmp_path / "healthy"
     )
     degenerate = model.evaluate_model(
-        data, np.zeros(12, dtype=np.int64), batchsize=4, save_path=tmp_path / "one"
+        (data, np.zeros(12, dtype=np.int64)), batchsize=4, save_path=tmp_path / "one"
     )
 
     assert list(degenerate) == list(healthy)
@@ -1492,7 +1483,7 @@ def test_a_two_label_problem_does_not_take_the_binary_path(tmp_path):
     rows = np.array([[1, 1], [0, 0], [1, 0], [0, 1]] * 3)
 
     results = _multi_label_model(2).evaluate_model(
-        data, rows, batchsize=4, save_path=tmp_path
+        (data, rows), batchsize=4, save_path=tmp_path
     )
 
     assert not {"pos", "neg"} & set(results), "took the binary branch"
@@ -1508,7 +1499,7 @@ def test_the_summary_never_calls_anything_just_accuracy(tmp_path):
     rows = np.array([[1, 0, 1], [0, 1, 0]] * 5)
 
     results = _multi_label_model().evaluate_model(
-        data, rows, batchsize=5, save_path=tmp_path
+        (data, rows), batchsize=5, save_path=tmp_path
     )
 
     assert "accuracy" not in results
@@ -1539,7 +1530,7 @@ def test_subset_and_bit_accuracy_are_what_they_claim(tmp_path):
     rows = np.array([[1, 1, 0]] * 6)
     data = np.zeros((6, 1, 32), dtype=np.float32)
 
-    results = model.evaluate_model(data, rows, batchsize=3, save_path=tmp_path)
+    results = model.evaluate_model((data, rows), batchsize=3, save_path=tmp_path)
 
     assert results["subset_accuracy"] == f"{0:.4f}"
     assert results["bit_accuracy"] == f"{2 / 3:.4f}"
@@ -1552,7 +1543,10 @@ def test_the_per_output_csv_has_one_row_per_output_with_its_own_counts(tmp_path)
     rows = np.array([[1, 0, 1], [0, 1, 1], [1, 1, 0], [0, 0, 0]] * 4)
 
     _multi_label_model().evaluate_model(
-        data, rows, batchsize=4, save_path=tmp_path, class_names=["7Hz", "19Hz", "37Hz"]
+        (data, rows),
+        batchsize=4,
+        save_path=tmp_path,
+        class_names=["7Hz", "19Hz", "37Hz"],
     )
 
     csv = next(tmp_path.glob("*_test_per_class.csv"))
@@ -1575,7 +1569,10 @@ def test_one_confusion_matrix_per_output_named_after_its_class(tmp_path):
     rows = np.array([[1, 0, 1], [0, 1, 0]] * 4)
 
     _multi_label_model().evaluate_model(
-        data, rows, batchsize=4, save_path=tmp_path, class_names=["7Hz", "19Hz", "37Hz"]
+        (data, rows),
+        batchsize=4,
+        save_path=tmp_path,
+        class_names=["7Hz", "19Hz", "37Hz"],
     )
 
     written = sorted(p.name for p in tmp_path.glob("*_confusion_matrix_*.png"))
@@ -1593,7 +1590,7 @@ def test_a_class_name_is_made_safe_for_the_filesystem(tmp_path):
     rows = np.array([[1, 0], [0, 1]] * 3)
 
     _multi_label_model(2).evaluate_model(
-        data, rows, batchsize=3, save_path=tmp_path, class_names=["a/b", "7 Hz"]
+        (data, rows), batchsize=3, save_path=tmp_path, class_names=["a/b", "7 Hz"]
     )
 
     written = sorted(p.name for p in tmp_path.glob("*_confusion_matrix_*.png"))
@@ -1610,7 +1607,7 @@ def test_two_names_that_slug_alike_do_not_overwrite_each_other(tmp_path):
     rows = np.array([[1, 0], [0, 1]] * 3)
 
     _multi_label_model(2).evaluate_model(
-        data, rows, batchsize=3, save_path=tmp_path, class_names=["7 Hz", "7/Hz"]
+        (data, rows), batchsize=3, save_path=tmp_path, class_names=["7 Hz", "7/Hz"]
     )
 
     assert len(list(tmp_path.glob("*_confusion_matrix_*.png"))) == 2
@@ -1626,7 +1623,7 @@ def test_the_counts_come_from_sklearn_and_match_the_matrices(tmp_path):
     rows = np.array([[1, 0, 1], [0, 1, 1], [1, 1, 0], [0, 0, 0]] * 5)
 
     model = _multi_label_model()
-    model.evaluate_model(data, rows, batchsize=5, save_path=tmp_path)
+    model.evaluate_model((data, rows), batchsize=5, save_path=tmp_path)
 
     probs = predict_probs(model.eval(), data)
     expected = multilabel_confusion_matrix(rows, (probs >= 0.5).astype(int))
@@ -1654,7 +1651,7 @@ def test_an_output_with_one_class_present_keeps_a_nan_auc(tmp_path):
     rows = np.array([[1, 0, 0], [0, 1, 0]] * 6)
 
     results = _multi_label_model().evaluate_model(
-        data, rows, batchsize=4, save_path=tmp_path
+        (data, rows), batchsize=4, save_path=tmp_path
     )
 
     assert results["auc"] != "nan"

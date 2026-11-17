@@ -53,20 +53,18 @@ def main(out_dir: str, cache_dir: str | None = None) -> dict:
     # Train the model. Passing the validation split makes early stopping and
     # best-checkpoint selection monitor validation loss instead of training loss.
     model.train_model(
-        train_data,
-        train_labels,
+        (train_data, train_labels),
         epochs=50,
         batchsize=32,
         learn_rate=0.001,
         patience=3,
-        data_val=val_data,
-        labels_val=val_labels,
+        val=(val_data, val_labels),
     )
 
     # Evaluate on test data. Passing the class names labels the plots and the
     # per-class results file by class rather than by index.
     results = model.evaluate_model(
-        test_data, test_labels, batchsize=32, class_names=class_names(encoder)
+        (test_data, test_labels), batchsize=32, class_names=class_names(encoder)
     )
 
     # Generate explanations, available explainers are listed in xai4tsc.xai.EXPLAINERS

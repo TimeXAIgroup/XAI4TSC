@@ -441,19 +441,16 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                             hyperparams.pop("optimizer_params", None),
                         )
                         model_wrapper.train_model(
-                            train_data,
-                            train_labels,
+                            (train_data, train_labels),
+                            None if val_data is None else (val_data, val_labels),
                             **hyperparams,
-                            data_val=val_data,
-                            labels_val=val_labels,
                             save_path=model_path,
                         )
 
                     # Every model is scored on the test split, whether this run
                     # trained it or not.
                     summary = model_wrapper.evaluate_model(
-                        test_data,
-                        test_labels,
+                        (test_data, test_labels),
                         batchsize=model_config["hyperparams"]["batchsize"],
                         save_path=model_path,
                         class_names=class_names(encoder),

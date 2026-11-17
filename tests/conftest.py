@@ -97,8 +97,7 @@ def trained_model(split_dataset, tmp_path_factory):
         device="cpu", save_path=save_path
     )
     model.train_model(
-        train_data,
-        train_labels,
+        (train_data, train_labels),
         epochs=2,
         batchsize=8,
         learn_rate=0.001,

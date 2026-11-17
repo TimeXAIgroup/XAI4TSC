@@ -1,10 +1,12 @@
 """``ModelBase`` ABC: training, prediction, evaluation, checkpoint persistence."""
 
+import inspect
 import json
 import logging
 import math
+import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -59,19 +61,20 @@ def _target_tensor(labels: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(np.ascontiguousarray(arr, dtype=dtype))
 
 
-def _batches(
-    tensors: tuple[torch.Tensor, ...],
-    batchsize: int,
-    device: torch.device,
-    order: torch.Tensor | None = None,
-) -> Iterator[tuple[torch.Tensor, ...]]:
+def _loader(
+    tensors: tuple[torch.Tensor, ...], batchsize: int, device: torch.device
+) -> DataLoader:
     """
-    Yield consecutive batches of *tensors* on *device*, one index operation each.
+    Return a loader of consecutive batches of *tensors*, one slice per batch.
 
-    A batch is a slice of every tensor, so data already on *device* is not copied
-    at all. CPU data bound for a CUDA device is gathered into one of two reused
-    pinned buffers and copied without blocking, so the next batch is gathered
-    while the previous one is still in flight; the whole dataset is never pinned.
+    The sampler hands :class:`~torch.utils.data.TensorDataset` a slice rather
+    than one index per sample, so a batch is a single index operation and no
+    per-sample collation runs (``batch_size=None`` disables it). CPU data bound
+    for a CUDA device is pinned batch by batch, so its copy can run without
+    blocking; the whole dataset is never pinned. There are no worker processes:
+    they need shared memory, which containers often limit to 64 MB. The loader
+    has its own generator, so iterating it draws nothing from the global torch
+    stream that dropout and weight initialisation use.
 
     Parameters
     ----------
@@ -81,51 +84,83 @@ def _batches(
         Samples per batch; the last batch holds the remainder.
     device : torch.device
         Where the batches are used.
-    order : torch.Tensor, optional
-        Sample indices in the order to visit them, on the tensors' device.
-        ``None`` (default) visits them in stored order.
 
-    Yields
-    ------
-    tuple of torch.Tensor
-        One batch of every tensor, on *device*.
+    Returns
+    -------
+    DataLoader
+        Yields one tuple of batch tensors per step, still on the tensors' device.
     """
     n = len(tensors[0])
-    staged = tensors[0].device.type == "cpu" and device.type == "cuda"
-    if staged:
-        buffers = [
-            [
-                torch.empty(
-                    (min(batchsize, n), *t.shape[1:]), dtype=t.dtype, pin_memory=True
-                )
-                for t in tensors
-            ]
-            for _ in range(2)
-        ]
-        copied: list[torch.cuda.Event | None] = [None, None]
-    for step, start in enumerate(range(0, n, batchsize)):
-        stop = min(start + batchsize, n)
-        idx = None if order is None else order[start:stop]
-        if not staged:
-            yield tuple(
-                (t[start:stop] if idx is None else t[idx]).to(device) for t in tensors
-            )
-            continue
-        slot = step % 2
-        if copied[slot] is not None:
-            # A pinned buffer is reused only once its last copy has landed.
-            copied[slot].synchronize()
-        batch = []
-        for t, buffer in zip(tensors, buffers[slot], strict=True):
-            out = buffer[: stop - start]
-            if idx is None:
-                out.copy_(t[start:stop])
-            else:
-                torch.index_select(t, 0, idx, out=out)
-            batch.append(out.to(device, non_blocking=True))
-        copied[slot] = torch.cuda.Event()
-        copied[slot].record(torch.cuda.current_stream(device))
-        yield tuple(batch)
+    return DataLoader(
+        TensorDataset(*tensors),
+        sampler=[slice(i, min(i + batchsize, n)) for i in range(0, n, batchsize)],
+        batch_size=None,
+        pin_memory=tensors[0].device.type == "cpu" and device.type == "cuda",
+        generator=torch.Generator(),
+    )
+
+
+Batches = DataLoader | tuple[np.ndarray, np.ndarray]
+"""What ``train_model`` and ``evaluate_model`` take: a loader or ``(data, labels)``."""
+
+
+def _check_batches(name: str, value: object) -> None:
+    """
+    Raise unless *value* is a :class:`~torch.utils.data.DataLoader` or a pair.
+
+    Parameters
+    ----------
+    name : str
+        The parameter's name, for the message.
+    value : object
+        What was passed.
+
+    Raises
+    ------
+    TypeError
+        If *value* is neither a loader nor a ``(data, labels)`` tuple.
+    """
+    if not isinstance(value, DataLoader) and not (
+        isinstance(value, tuple) and len(value) == 2
+    ):
+        raise TypeError(
+            f"{name} must be a DataLoader or a (data, labels) tuple, "
+            f"got {type(value).__name__}."
+        )
+
+
+def _tensors(data: np.ndarray, labels: np.ndarray) -> tuple[torch.Tensor, ...]:
+    """Return ``(data, labels)`` as CPU tensors: float32 data, targets per rank."""
+    return (
+        torch.from_numpy(np.ascontiguousarray(data, dtype=np.float32)),
+        _target_tensor(labels),
+    )
+
+
+def _warn_unused_options(method: Callable, **given: object) -> None:
+    """
+    Warn about options that only shape tuple input but were set with a loader.
+
+    A value equal to the default cannot be told apart from one left unset, so
+    only values that differ from *method*'s defaults are reported.
+
+    Parameters
+    ----------
+    method : callable
+        The method whose signature holds the defaults.
+    **given : object
+        The options as passed, by name.
+    """
+    params = inspect.signature(method).parameters
+    unused = [name for name, value in given.items() if value != params[name].default]
+    if unused:
+        warnings.warn(
+            f"{', '.join(unused)} only appl{'ies' if len(unused) == 1 else 'y'} to "
+            "(data, labels) input and has no effect here: a DataLoader's batches "
+            "are used as they come. Set them on the loader instead.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def _sum_dtype(device: torch.device) -> torch.dtype:
@@ -201,7 +236,11 @@ _OUTPUT_ACTIVATION_HINT = (
 )
 
 
-def predict_probs(model: nn.Module, data: np.ndarray | torch.Tensor) -> np.ndarray:
+def predict_probs(
+    model: nn.Module,
+    data: np.ndarray | torch.Tensor,
+    batchsize: int | None = None,
+) -> np.ndarray:
     """
     Return class probabilities for *data* from any :class:`~torch.nn.Module`.
 
@@ -224,6 +263,11 @@ def predict_probs(model: nn.Module, data: np.ndarray | torch.Tensor) -> np.ndarr
         Model to run. Must return logits of shape ``(n_samples, n_outputs)``.
     data : np.ndarray or torch.Tensor
         Input samples, shape ``(n_samples, n_channels, n_timesteps)``.
+    batchsize : int, optional
+        Samples per forward pass. ``None`` (default) runs all of *data* at once,
+        which needs memory for the whole array's activations on the model's
+        device; a batch size bounds that, and the probabilities stay on the
+        device until the last batch is done.
 
     Returns
     -------
@@ -231,24 +275,35 @@ def predict_probs(model: nn.Module, data: np.ndarray | torch.Tensor) -> np.ndarr
         Probabilities of shape ``(n_samples, n_outputs)``. Rows sum to 1 under
         ``"softmax"``; under ``"sigmoid"`` each column is independent.
     """
+    if isinstance(data, np.ndarray):
+        # torch cannot wrap negative strides, e.g. a time-reversed view.
+        data = np.ascontiguousarray(data, dtype=np.float32)
     tensor = torch.as_tensor(data, dtype=torch.float32)
     param = next(model.parameters(), None)
-    if param is not None:
-        tensor = tensor.to(param.device)
+    device = param.device if param is not None else tensor.device
     activation = _check_option(
         "output_activation",
         getattr(model, "output_activation", "softmax"),
         OutputActivation,
         _OUTPUT_ACTIVATION_HINT,
     )
+    batches = (
+        [(tensor,)]
+        if batchsize is None or len(tensor) == 0
+        else _loader((tensor,), batchsize, device)
+    )
+    probs = []
     with torch.no_grad():
-        logits = model(tensor)
-        probs = (
-            torch.sigmoid(logits)
-            if activation == "sigmoid"
-            else F.softmax(logits, dim=1)
-        )
-        return probs.detach().cpu().numpy()
+        for (x,) in batches:
+            # Only a copy to CUDA may skip waiting; one back to the CPU could be
+            # read before it lands.
+            logits = model(x.to(device, non_blocking=device.type == "cuda"))
+            probs.append(
+                torch.sigmoid(logits)
+                if activation == "sigmoid"
+                else F.softmax(logits, dim=1)
+            )
+    return torch.cat(probs).cpu().numpy()
 
 
 def _confusion_counts(cm: np.ndarray) -> list[dict[str, int]]:
@@ -661,8 +716,8 @@ class ModelBase(nn.Module, ABC):
 
     def train_model(
         self,
-        data_train: np.ndarray,
-        labels_train: np.ndarray,
+        train: Batches,
+        val: Batches | None = None,
         epochs: int = 20,
         batchsize: int = 8,
         learn_rate: float = 1e-3,
@@ -671,8 +726,6 @@ class ModelBase(nn.Module, ABC):
         save_best: bool = True,
         loss_func: nn.Module | None = None,
         optimizer: Callable[..., Optimizer] | Optimizer | None = None,
-        data_val: np.ndarray | None = None,
-        labels_val: np.ndarray | None = None,
         save_path: Path | str | None = None,
         start_epoch: int | None = None,
         data_on_device: DataOnDevice = "auto",
@@ -682,21 +735,32 @@ class ModelBase(nn.Module, ABC):
         Run the full training loop with early stopping.
 
         Early stopping and best-checkpoint selection monitor **validation** loss
-        when *data_val*/*labels_val* are supplied, and fall back to **training**
-        loss otherwise.  Monitoring validation loss is the correct way to avoid
-        selecting an overfit model.
+        when *val* is supplied, and fall back to **training** loss otherwise.
+        Monitoring validation loss is the correct way to avoid selecting an
+        overfit model.
 
         Parameters
         ----------
-        data_train : np.ndarray
-            Training data of shape ``(n_samples, n_channels, n_timesteps)``.
-        labels_train : np.ndarray
-            Integer class labels.
+        train : DataLoader or tuple of np.ndarray
+            The training data, as ``(data, labels)`` - data of shape
+            ``(n_samples, n_channels, n_timesteps)``, labels as 1-D class indices
+            or a 2-D multi-hot array - or as a
+            :class:`~torch.utils.data.DataLoader` yielding ``(x, y)`` batches.
+            A tuple is batched in stored order by *batchsize* and placed by
+            *data_on_device*. A loader is used as it is, so its own batch size,
+            sampler, workers and pinning apply; its targets must already have
+            the loss's dtype (``int64`` class indices, ``float32`` multi-hot),
+            and a shuffling loader without its own ``generator`` draws from the
+            global torch stream.
+        val : DataLoader or tuple of np.ndarray, optional
+            Validation data, in either form. When given, validation loss drives
+            early stopping and checkpointing; when omitted, both monitor
+            **training** loss instead.
         epochs : int
             Number of epochs to run in this call, 20 by default.  A run resuming
             from a checkpoint continues its epoch count.
         batchsize : int
-            Samples per batch, 8 by default.
+            Samples per batch of tuple input, 8 by default.
         learn_rate : float
             Optimizer learning rate, ``1e-3`` by default.
         patience : int
@@ -727,15 +791,6 @@ class ModelBase(nn.Module, ABC):
             *learn_rate* then does not apply, which is reported rather than
             silently ignored. ``None`` (default) uses
             :class:`~torch.optim.Adam`.
-        data_val : np.ndarray, optional
-            Validation data of shape ``(n_samples, n_channels, n_timesteps)``.
-            When provided, validation loss drives early stopping and
-            checkpointing; when omitted, both monitor **training** loss instead.
-            Must be given together with *labels_val*: one without the other raises,
-            rather than falling back to training loss as if nothing had been asked for.
-        labels_val : np.ndarray, optional
-            Integer class labels for *data_val*.  Required when *data_val* is
-            given.
         save_path : str or Path, optional
             Directory for the best checkpoint and training plots.  Takes priority
             over the destination given to
@@ -748,7 +803,7 @@ class ModelBase(nn.Module, ABC):
             :func:`~xai4tsc.models.models.load_model`) and otherwise to ``0``.
             ``epochs`` is always the number of epochs to run **in this call**.
         data_on_device : bool or "auto"
-            Whether the training and validation data are copied to the model's
+            Whether tuple training and validation data are copied to the model's
             device once, before the first epoch, instead of batch by batch.
             ``"auto"`` (default) does so only on a CUDA or MPS device, and only
             when the data takes less than *device_memory_fraction* of its free
@@ -763,6 +818,10 @@ class ModelBase(nn.Module, ABC):
             The model's activations and the optimizer state need room as well,
             so lower it when training runs out of memory after the copy.
 
+        *batchsize*, *data_on_device* and *device_memory_fraction* shape tuple
+        input only; when every input is a loader, one set away from its default
+        warns that it has no effect.
+
         Returns
         -------
         ModelBase
@@ -773,13 +832,18 @@ class ModelBase(nn.Module, ABC):
         The reported epoch loss is the mean loss per sample, each batch's loss
         weighted by its size, and it is read from the device once per epoch.
         """
+        _check_batches("train", train)
+        if val is not None:
+            _check_batches("val", val)
+        if not any(isinstance(b, tuple) for b in (train, val)):
+            _warn_unused_options(
+                ModelBase.train_model,
+                batchsize=batchsize,
+                data_on_device=data_on_device,
+                device_memory_fraction=device_memory_fraction,
+            )
         self.save_path = self._resolve_save_path(save_path)
         self.save_path.mkdir(parents=True, exist_ok=True)
-
-        data_tensor = torch.from_numpy(
-            np.ascontiguousarray(data_train, dtype=np.float32)
-        )
-        labels_tensor = _target_tensor(labels_train)
 
         start_epoch = start_epoch if start_epoch is not None else (self.best_epoch or 0)
         final_epoch = start_epoch + epochs
@@ -789,20 +853,24 @@ class ModelBase(nn.Module, ABC):
         )
         optimizer_instance = self._resolve_optimizer(optimizer, learn_rate)
 
-        val_data = self._validation_data(data_val, labels_val, epochs)
+        val_data = self._validation_data(val, epochs)
         device = torch.device(self.device or "cpu")
         train_data, val_data = self._place_data(
-            (data_tensor, labels_tensor),
+            train if isinstance(train, DataLoader) else _tensors(*train),
             val_data,
             device,
             data_on_device,
             device_memory_fraction,
         )
-        self._check_loss(
-            loss_function, data_tensor[:batchsize], labels_tensor[:batchsize]
+        # Built once, before the first epoch, so mismatched lengths fail here.
+        train_loader, val_loader = (
+            b
+            if b is None or isinstance(b, DataLoader)
+            else _loader(b, batchsize, device)
+            for b in (train_data, val_data)
         )
 
-        acc_name = "bit_acc" if labels_tensor.ndim > 1 else "acc"
+        acc_name = "acc"
         best_loss = 1e6
         best_path = None
         cur_patience = 0
@@ -818,8 +886,17 @@ class ModelBase(nn.Module, ABC):
             loss_sum = torch.zeros((), dtype=_sum_dtype(device), device=device)
             correct = torch.zeros((), dtype=torch.int64, device=device)
             total = 0
+            n_samples = 0
 
-            for x_batch, y_batch in _batches(train_data, batchsize, device):
+            for x_batch, y_batch in train_loader:
+                # A loader may bring float64, which numpy makes by default.
+                x_batch = x_batch.to(
+                    device, torch.float32, non_blocking=device.type == "cuda"
+                )
+                y_batch = y_batch.to(device, non_blocking=device.type == "cuda")
+                if offset == 0 and n_samples == 0:
+                    self._check_loss(loss_function, x_batch, y_batch)
+                    acc_name = "bit_acc" if y_batch.ndim > 1 else "acc"
                 optimizer_instance.zero_grad()
                 outputs = self(x_batch)
                 loss = loss_function(outputs, y_batch)
@@ -830,14 +907,17 @@ class ModelBase(nn.Module, ABC):
                 batch_correct, batch_total = _batch_accuracy_counts(outputs, y_batch)
                 correct += batch_correct
                 total += batch_total
+                n_samples += len(x_batch)
 
-            epoch_loss = loss_sum.item() / len(data_tensor)
+            if n_samples == 0:
+                raise ValueError("train_model got no training samples.")
+            epoch_loss = loss_sum.item() / n_samples
             epoch_acc = correct.item() / total
             epoch_losses.append(epoch_loss)
             epoch_accs.append(epoch_acc)
 
             # Monitor validation loss when available, else training loss.
-            val_loss = self._validation_loss(val_data, loss_function, batchsize, device)
+            val_loss = self._validation_loss(val_loader, loss_function, device)
             monitor_loss = val_loss if val_loss is not None else epoch_loss
             if val_loss is not None:
                 logger.info(
@@ -963,13 +1043,12 @@ class ModelBase(nn.Module, ABC):
         What neither layer catches: a custom loss that silently misreads its
         targets. The contract is ``(logits, targets) -> scalar tensor``.
 
-        The check runs in eval mode under :func:`torch.no_grad`, and it is handed
-        the tensors directly rather than a loader, because building a
-        :class:`~torch.utils.data.DataLoader` iterator draws from the global
-        torch generator to seed itself - which would shift every later weight
-        initialisation in the process. As written it moves no batch-norm
-        statistics and draws no randomness, so a trained model is bit-identical
-        with and without it.
+        The check runs in eval mode under :func:`torch.no_grad` on the first
+        batch of the first epoch, so the loader is not iterated an extra time:
+        a loader that seeds itself from the global torch generator would
+        otherwise shift every later draw. It moves no batch-norm statistics and
+        draws no randomness, so a trained model is bit-identical with and
+        without it.
 
         Parameters
         ----------
@@ -1018,11 +1097,8 @@ class ModelBase(nn.Module, ABC):
             self.train(was_training)
 
     def _validation_data(
-        self,
-        data_val: np.ndarray | None,
-        labels_val: np.ndarray | None,
-        epochs: int,
-    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        self, val: Batches | None, epochs: int
+    ) -> DataLoader | tuple[torch.Tensor, torch.Tensor] | None:
         """
         Build the validation tensors, or report why there will not be any.
 
@@ -1030,65 +1106,57 @@ class ModelBase(nn.Module, ABC):
         returns a loss for, so a validation set that goes missing here silently
         changes which checkpoint is kept. Half of a pair, or an empty one, is a
         mistake with nothing sensible to fall back to and raises; supplying
-        neither is a documented choice and is logged, so the fallback leaves a
+        none is a documented choice and is logged, so the fallback leaves a
         trace in the log rather than only an absence.
 
         Parameters
         ----------
-        data_val : np.ndarray or None
+        val : DataLoader or tuple of np.ndarray or None
             Validation data, if any.
-        labels_val : np.ndarray or None
-            Validation labels, if any.
         epochs : int
             Epochs this call will run, named in the no-validation message.
 
         Returns
         -------
-        tuple of torch.Tensor or None
-            ``(data, targets)`` on the CPU, or ``None`` when no validation data
-            was supplied at all.
+        DataLoader or tuple of torch.Tensor or None
+            The loader as given, ``(data, targets)`` on the CPU, or ``None``
+            when no validation data was supplied.
 
         Raises
         ------
         ValueError
-            If exactly one of *data_val* / *labels_val* is given, or if either
-            is empty.
+            If half of the pair is ``None``, or either half is empty.
         """
-        if data_val is None and labels_val is None:
+        if val is None:
             logger.info(
                 "No validation data: early stopping and best-checkpoint "
                 "selection monitor TRAINING loss over %d epoch(s). Pass "
-                "data_val and labels_val to select on validation loss instead.",
+                "val to select on validation loss instead.",
                 epochs,
             )
             return None
+        if isinstance(val, DataLoader):
+            return val
+        data_val, labels_val = val
         if data_val is None or labels_val is None:
-            missing, given = (
-                ("data_val", "labels_val")
-                if data_val is None
-                else ("labels_val", "data_val")
-            )
             raise ValueError(
-                f"train_model got {given} without {missing}. Validation needs "
-                f"both; with only one, early stopping would silently fall back "
-                f"to training loss. Pass {missing} as well, or neither."
+                "train_model got val with a None half. Validation needs data and "
+                "labels; with only one, early stopping would silently fall back "
+                "to training loss. Pass both, or val=None."
             )
         if len(data_val) == 0 or len(labels_val) == 0:
             raise ValueError(
                 f"train_model got an empty validation set "
-                f"(data_val: {len(data_val)}, labels_val: {len(labels_val)}). "
-                "There is nothing to validate on; pass neither argument to "
-                "monitor training loss deliberately."
+                f"(data: {len(data_val)}, labels: {len(labels_val)}). "
+                "There is nothing to validate on; pass val=None to monitor "
+                "training loss deliberately."
             )
-        return (
-            torch.from_numpy(np.ascontiguousarray(data_val, dtype=np.float32)),
-            _target_tensor(labels_val),
-        )
+        return _tensors(data_val, labels_val)
 
     def _place_data(
         self,
-        train_data: tuple[torch.Tensor, torch.Tensor],
-        val_data: tuple[torch.Tensor, torch.Tensor] | None,
+        train_data: DataLoader | tuple[torch.Tensor, torch.Tensor],
+        val_data: DataLoader | tuple[torch.Tensor, torch.Tensor] | None,
         device: torch.device,
         data_on_device: DataOnDevice,
         device_memory_fraction: float,
@@ -1096,12 +1164,14 @@ class ModelBase(nn.Module, ABC):
         """
         Copy the training and validation data to *device* when asked or when it fits.
 
+        Only tensor pairs are placed; a loader is returned as it is.
+
         Parameters
         ----------
-        train_data : tuple of torch.Tensor
-            Training ``(data, targets)`` on the CPU.
-        val_data : tuple of torch.Tensor or None
-            Validation ``(data, targets)`` on the CPU, if any.
+        train_data : DataLoader or tuple of torch.Tensor
+            Training ``(data, targets)`` on the CPU, or a loader.
+        val_data : DataLoader or tuple of torch.Tensor or None
+            Validation ``(data, targets)`` on the CPU, a loader, or ``None``.
         device : torch.device
             The model's device.
         data_on_device : bool or "auto"
@@ -1125,7 +1195,9 @@ class ModelBase(nn.Module, ABC):
                 "device_memory_fraction must be in (0, 1], "
                 f"got {device_memory_fraction!r}."
             )
-        groups = [train_data] if val_data is None else [train_data, val_data]
+        groups = [g for g in (train_data, val_data) if isinstance(g, tuple)]
+        if not groups:
+            return train_data, val_data
         nbytes = sum(t.nbytes for group in groups for t in group)
         if data_on_device != "auto":
             on_device = bool(data_on_device)
@@ -1149,25 +1221,32 @@ class ModelBase(nn.Module, ABC):
         )
         if not on_device:
             return train_data, val_data
-        moved = [tuple(t.to(device) for t in group) for group in groups]
-        return moved[0], moved[1] if val_data is not None else None
+        return tuple(
+            tuple(t.to(device) for t in g) if isinstance(g, tuple) else g
+            for g in (train_data, val_data)
+        )
 
     def _validation_loss(
-        self,
-        val_data: tuple[torch.Tensor, torch.Tensor] | None,
-        loss_func: nn.Module,
-        batchsize: int,
-        device: torch.device,
+        self, loader: DataLoader | None, loss_func: nn.Module, device: torch.device
     ) -> float | None:
-        """Return the mean loss per sample over *val_data*, ``None`` without it."""
-        if val_data is None:
+        """Return the mean loss per sample over *loader*, ``None`` without it."""
+        if loader is None:
             return None
         self.eval()
         total = torch.zeros((), dtype=_sum_dtype(device), device=device)
+        n_samples = 0
         with torch.no_grad():
-            for x_batch, y_batch in _batches(val_data, batchsize, device):
+            for x_batch, y_batch in loader:
+                # A loader may bring float64, which numpy makes by default.
+                x_batch = x_batch.to(
+                    device, torch.float32, non_blocking=device.type == "cuda"
+                )
+                y_batch = y_batch.to(device, non_blocking=device.type == "cuda")
                 total += loss_func(self(x_batch), y_batch) * len(x_batch)
-        return total.item() / len(val_data[0])
+                n_samples += len(x_batch)
+        if n_samples == 0:
+            raise ValueError("train_model got a validation loader with no samples.")
+        return total.item() / n_samples
 
     # ── Persistence ──────────────────────────────────────────────────────────
 
@@ -1289,8 +1368,7 @@ class ModelBase(nn.Module, ABC):
 
     def evaluate_model(
         self,
-        data: np.ndarray,
-        labels: np.ndarray,
+        test: Batches,
         batchsize: int = 8,
         threshold: float = 0.5,
         save_path: Path | str | None = None,
@@ -1324,13 +1402,14 @@ class ModelBase(nn.Module, ABC):
 
         Parameters
         ----------
-        data : np.ndarray
-            Test data.
-        labels : np.ndarray
-            Integer ground-truth labels: 1-D class indices, or a 2-D multi-hot
-            array with one column per model output.
+        test : DataLoader or tuple of np.ndarray
+            The test data, as ``(data, labels)`` - labels as 1-D integer class
+            indices or a 2-D multi-hot array with one column per model output -
+            or as a :class:`~torch.utils.data.DataLoader` yielding ``(x, y)``
+            batches in that form.
         batchsize : int
-            Samples per batch, 8 by default.
+            Samples per batch of tuple input, 8 by default. With a loader, a
+            value away from the default warns that it has no effect.
         threshold : float
             Decision threshold for binary classification.
         save_path : Path or str, optional
@@ -1350,30 +1429,25 @@ class ModelBase(nn.Module, ABC):
             Metric values keyed by name. The summary only; the per-class counts
             are written to file.
         """
+        _check_batches("test", test)
         out_dir = self._resolve_save_path(save_path)
         self.eval()
 
-        y_true, y_probs_list = [], []
-        loader = DataLoader(
-            TensorDataset(
-                torch.from_numpy(np.ascontiguousarray(data, dtype=np.float32)),
-                torch.from_numpy(np.ascontiguousarray(labels, dtype=np.int64)),
-            ),
-            batch_size=batchsize,
-            num_workers=4,
-            drop_last=False,
-        )
-        for x, y in loader:
-            # The explicit move keeps the async host-to-device copy; predict_probs
-            # then finds the batch already on the model's device and does not move
-            # it again.
-            x = x.to(self.device, non_blocking=True)
-            y = y.to(self.device, non_blocking=True)
-            y_true.append(y.detach().cpu().numpy())
-            y_probs_list.append(predict_probs(self, x))
-
-        y_true = np.concatenate(y_true).astype(np.int64)
-        y_probs = np.concatenate(y_probs_list).astype(np.float32)
+        # The labels are only compared on the CPU, so they never visit the device.
+        if isinstance(test, DataLoader):
+            _warn_unused_options(ModelBase.evaluate_model, batchsize=batchsize)
+            probs, labels = [], []
+            for x_batch, y_batch in test:
+                probs.append(predict_probs(self, x_batch))
+                labels.append(torch.as_tensor(y_batch).cpu().numpy())
+            if not probs:
+                raise ValueError("evaluate_model got a test loader with no samples.")
+            y_true = np.concatenate(labels).astype(np.int64)
+            y_probs = np.concatenate(probs).astype(np.float32)
+        else:
+            data, labels = test
+            y_true = np.asarray(labels).astype(np.int64)
+            y_probs = predict_probs(self, data, batchsize).astype(np.float32)
 
         # The FORMULATION picks the branch, not the output width. A 2-D target is
         # one column per output, and every step below - argmax, exact-match

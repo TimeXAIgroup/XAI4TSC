@@ -69,6 +69,8 @@ def test_early_stopping_does_not_depend_on_save_best(tmp_path, caplog, save_best
             patience=3,
             learn_rate=0.0,
             save_best=save_best,
+            # BatchNorm sees other batches in another order, so the loss moves.
+            shuffle=False,
         )
     assert "Early stopping at epoch 4" in caplog.text
 
@@ -85,6 +87,7 @@ def test_min_delta_decides_what_counts_as_an_improvement(tmp_path, caplog):
             batchsize=8,
             patience=3,
             learn_rate=0.0,
+            shuffle=False,
             min_delta=1e6,
             save_best=False,
         )
@@ -102,6 +105,7 @@ def test_a_negative_min_delta_still_stops_early(tmp_path, caplog):
             batchsize=8,
             patience=3,
             learn_rate=0.0,
+            shuffle=False,
             min_delta=-5e-3,
             save_best=False,
         )
@@ -439,13 +443,13 @@ def _as_loader(data, labels, batchsize=8):
 def test_a_loader_trains_and_evaluates_like_the_tuple(tmp_path):
     data, labels = _batch()
     results = []
-    for name, batches in [
-        ("tuple", (data, labels)),
-        ("loader", _as_loader(data, labels)),
+    for name, batches, order in [
+        ("tuple", (data, labels), {"shuffle": False}),
+        ("loader", _as_loader(data, labels), {}),
     ]:
         torch.manual_seed(0)
         model = _model(tmp_path / name)
-        model.train_model(batches, val=batches, **_HP)
+        model.train_model(batches, val=batches, **_HP, **order)
         results.append((model.state_dict(), model.evaluate_model(batches)))
     (weights_a, summary_a), (weights_b, summary_b) = results
     for key in weights_a:
@@ -497,3 +501,46 @@ def test_a_mismatched_validation_tuple_fails_before_training(tmp_path, caplog):
     ):
         _model(tmp_path).train_model((data, labels), val=(data, labels[:5]), **_HP)
     assert "Epoch" not in caplog.text
+
+
+# ── shuffling ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_shuffled_batches_draw_a_new_order_each_epoch():
+    loader = _loader(
+        (torch.arange(16),), 4, torch.device("cpu"), np.random.default_rng(0)
+    )
+
+    first, second = ([b[0].tolist() for b in loader] for _ in range(2))
+
+    assert first != second
+    assert sorted(i for b in first for i in b) == list(range(16)), "each once"
+    assert [len(b) for b in first] == [4, 4, 4, 4]
+
+
+@pytest.mark.unit
+def test_the_same_prng_trains_the_same_weights_without_the_global_stream(tmp_path):
+    data, labels = _batch()
+    weights = []
+    for name, seed in [("a", 1), ("b", 1), ("c", 2)]:
+        torch.manual_seed(0)
+        model = _model(tmp_path / name)
+        state = torch.get_rng_state()
+        model.train_model(
+            (data, labels),
+            **{**_HP, "batchsize": 4},
+            prng=np.random.default_rng(seed),
+        )
+        assert torch.equal(torch.get_rng_state(), state), "global stream drawn"
+        weights.append(model.state_dict())
+    same, other = weights[1], weights[2]
+    assert all(torch.equal(weights[0][k], same[k]) for k in same)
+    assert not all(torch.equal(weights[0][k], other[k]) for k in other)
+
+
+@pytest.mark.unit
+def test_shuffle_set_with_a_loader_warns(tmp_path):
+    data, labels = _batch()
+    with pytest.warns(UserWarning, match="shuffle only applies"):
+        _model(tmp_path).train_model(_as_loader(data, labels), **_HP, shuffle=False)

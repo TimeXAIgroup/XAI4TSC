@@ -57,7 +57,7 @@ def main(out_dir: str, cache_dir: str | None = None) -> dict:
         epochs=50,
         batchsize=32,
         learn_rate=0.001,
-        patience=3,
+        patience=10,
         val=(val_data, val_labels),
     )
 

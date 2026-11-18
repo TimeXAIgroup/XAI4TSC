@@ -416,11 +416,20 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                             hyperparams.get("optimizer"),
                             hyperparams.pop("optimizer_params", None),
                         )
+                        # Its own named seed, logged for replay like the split
+                        # and sample seeds.
+                        training_shuffle_seed = boundary_seed(
+                            model_seed,
+                            "training_shuffle",
+                            model_config["model"],
+                            model_occurrences[m_ind],
+                        )
                         model_wrapper.train_model(
                             (train_data, train_labels),
                             None if val_data is None else (val_data, val_labels),
                             **hyperparams,
                             save_path=model_path,
+                            prng=np.random.default_rng(training_shuffle_seed),
                         )
 
                     # Every model is scored on the test split, whether this run

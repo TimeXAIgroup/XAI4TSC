@@ -83,8 +83,9 @@ def boundary_seed(
         Seed of the enclosing boundary. ``None`` propagates: an unseeded run stays
         unseeded all the way down rather than becoming reproducible halfway.
     kind : str
-        Which boundary this is (``"dataset"``, ``"model"``, ``"explainer"``,
-        ``"metric"``), so a name reused across levels cannot collide.
+        Which boundary this is (``"dataset"``, ``"model"``,
+        ``"explainer"``, ``"metric"``), so a name reused
+        across levels cannot collide.
     name : str
         The entry's configured name.
     occurrence : int

@@ -58,6 +58,7 @@ _PACKAGE_BACKED: dict[tuple[str, str], tuple[Callable, str]] = {
         ModelBase.train_model,
         "device_memory_fraction",
     ),
+    ("train_config", "hyperparams.shuffle"): (ModelBase.train_model, "shuffle"),
     ("explanation_config", "target"): (generate_explanation, "targets"),
     ("explanation_config", "threshold"): (generate_explanation, "threshold"),
     ("explanation_config", "visualization_type"): (

@@ -24,8 +24,9 @@ from sklearn.metrics import (
 )
 from torch import nn, optim
 from torch.optim import Optimizer
-from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data import BatchSampler, DataLoader, RandomSampler, TensorDataset
 
+from .._random import DEFAULT_SEED, resolve_rng
 from ..utils.utils import _check_option, _filename_slug
 
 logger = logging.getLogger(__name__)
@@ -62,14 +63,18 @@ def _target_tensor(labels: np.ndarray) -> torch.Tensor:
 
 
 def _loader(
-    tensors: tuple[torch.Tensor, ...], batchsize: int, device: torch.device
+    tensors: tuple[torch.Tensor, ...],
+    batchsize: int,
+    device: torch.device,
+    rng: np.random.Generator | None = None,
 ) -> DataLoader:
     """
-    Return a loader of consecutive batches of *tensors*, one slice per batch.
+    Return a loader of batches of *tensors*, in stored order or shuffled.
 
-    The sampler hands :class:`~torch.utils.data.TensorDataset` a slice rather
-    than one index per sample, so a batch is a single index operation and no
-    per-sample collation runs (``batch_size=None`` disables it). CPU data bound
+    The sampler hands :class:`~torch.utils.data.TensorDataset` a slice, or a
+    list of indices when shuffling, rather than one index per sample, so a batch
+    is a single index operation and no per-sample collation runs
+    (``batch_size=None`` disables it). CPU data bound
     for a CUDA device is pinned batch by batch, so its copy can run without
     blocking; the whole dataset is never pinned. There are no worker processes:
     they need shared memory, which containers often limit to 64 MB. The loader
@@ -84,6 +89,9 @@ def _loader(
         Samples per batch; the last batch holds the remainder.
     device : torch.device
         Where the batches are used.
+    rng : np.random.Generator, optional
+        When given, each pass draws a new sample order from it; ``None`` keeps
+        the stored order.
 
     Returns
     -------
@@ -91,9 +99,17 @@ def _loader(
         Yields one tuple of batch tensors per step, still on the tensors' device.
     """
     n = len(tensors[0])
+    if rng is None:
+        sampler = [slice(i, min(i + batchsize, n)) for i in range(0, n, batchsize)]
+    else:
+        # A new permutation each time the loader is iterated, i.e. each epoch.
+        order = torch.Generator().manual_seed(int(rng.integers(2**63)))
+        sampler = BatchSampler(
+            RandomSampler(range(n), generator=order), batchsize, False
+        )
     return DataLoader(
         TensorDataset(*tensors),
-        sampler=[slice(i, min(i + batchsize, n)) for i in range(0, n, batchsize)],
+        sampler=sampler,
         batch_size=None,
         pin_memory=tensors[0].device.type == "cpu" and device.type == "cuda",
         generator=torch.Generator(),
@@ -705,6 +721,8 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         start_epoch: int | None = None,
         data_on_device: DataOnDevice = "auto",
         device_memory_fraction: float = 0.5,
+        shuffle: bool = True,
+        prng: np.random.Generator | None = None,
     ) -> "ModelBase":
         """
         Run the full training loop with early stopping.
@@ -721,12 +739,12 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             ``(n_samples, n_channels, n_timesteps)``, labels as 1-D class indices
             or a 2-D multi-hot array - or as a
             :class:`~torch.utils.data.DataLoader` yielding ``(x, y)`` batches.
-            A tuple is batched in stored order by *batchsize* and placed by
-            *data_on_device*. A loader is used as it is, so its own batch size,
-            sampler, workers and pinning apply; its targets must already have
-            the loss's dtype (``int64`` class indices, ``float32`` multi-hot),
-            and a shuffling loader without its own ``generator`` draws from the
-            global torch stream.
+            A tuple is batched by *batchsize*, in the order *shuffle* sets, and
+            placed by *data_on_device*. A loader is used as it is, so its own
+            batch size, sampler, workers and pinning apply; its targets must
+            already have the loss's dtype (``int64`` class indices, ``float32``
+            multi-hot), and a shuffling loader without its own ``generator``
+            draws from the global torch stream.
         val : DataLoader or tuple of np.ndarray, optional
             Validation data, in either form. When given, validation loss drives
             early stopping and checkpointing; when omitted, both monitor
@@ -792,10 +810,18 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             ``data_on_device="auto"`` may fill with data, ``0.5`` by default.
             The model's activations and the optimizer state need room as well,
             so lower it when training runs out of memory after the copy.
+        shuffle : bool
+            Whether tuple training data is drawn in a new random order each
+            epoch, ``True`` by default; ``False`` keeps the stored order.
+            Validation data is never shuffled.
+        prng : np.random.Generator, optional
+            Where the orders are drawn from; ``None`` seeds one with
+            :data:`~xai4tsc.DEFAULT_SEED`, so two calls train on the same
+            orders. Nothing is drawn from the global torch stream.
 
-        *batchsize*, *data_on_device* and *device_memory_fraction* shape tuple
-        input only; when every input is a loader, one set away from its default
-        warns that it has no effect.
+        *batchsize*, *data_on_device*, *device_memory_fraction*, *shuffle* and
+        *prng* shape tuple input only; when every input is a loader, one set
+        away from its default warns that it has no effect.
 
         Returns
         -------
@@ -816,6 +842,8 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
                 batchsize=batchsize,
                 data_on_device=data_on_device,
                 device_memory_fraction=device_memory_fraction,
+                shuffle=shuffle,
+                prng=prng,
             )
         self.save_path = self._resolve_save_path(save_path)
         self.save_path.mkdir(parents=True, exist_ok=True)
@@ -838,11 +866,12 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             device_memory_fraction,
         )
         # Built once, before the first epoch, so mismatched lengths fail here.
+        order = resolve_rng(DEFAULT_SEED, prng) if shuffle else None
         train_loader, val_loader = (
             b
             if b is None or isinstance(b, DataLoader)
-            else _loader(b, batchsize, device)
-            for b in (train_data, val_data)
+            else _loader(b, batchsize, device, rng)
+            for b, rng in ((train_data, order), (val_data, None))
         )
 
         acc_name = "acc"

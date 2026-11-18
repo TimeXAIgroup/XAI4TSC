@@ -229,6 +229,8 @@ train_config:
                             #   keeps it on the CPU.
       device_memory_fraction: 0.5  # share of free GPU memory "auto" may fill with data, in
                             #   (0, 1]; lower it if training runs out of memory after the copy.
+      shuffle: true         # draw the training data in a new random order each epoch,
+                            #   seeded from the model's seed; false keeps the stored order.
     train: true             # switch: true trains, false (or omitting the key) does not.
   models:                   # REQUIRED. List of {model: <name>, init_params: {...}} entries.
                             # init_params left out or set to null are auto-detected:

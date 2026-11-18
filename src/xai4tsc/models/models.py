@@ -199,7 +199,6 @@ class FCN(ModelBase):
         output_activation: OutputActivation = "softmax",
     ) -> None:
         super().__init__(output_activation=output_activation)
-        self._record_init_params(locals())
         channels = [in_channels, *filters]
         blocks = []
         for i in range(3):
@@ -277,7 +276,6 @@ class LeNet(ModelBase):
         output_activation: OutputActivation = "softmax",
     ) -> None:
         super().__init__(output_activation=output_activation)
-        self._record_init_params(locals())
         channels = [in_channels, 32, 64, 128]
         pools = [nn.MaxPool1d(2), nn.MaxPool1d(2), nn.AdaptiveAvgPool1d(1)]
         blocks = []
@@ -404,7 +402,6 @@ class ResNet(ModelBase):
         output_activation: OutputActivation = "softmax",
     ) -> None:
         super().__init__(output_activation=output_activation)
-        self._record_init_params(locals())
         self.blocks = nn.Sequential(
             _ResidualBlock(in_channels, n_feature_maps, kernel_sizes),
             _ResidualBlock(n_feature_maps, n_feature_maps * 2, kernel_sizes),
@@ -494,7 +491,6 @@ class LSTM(ModelBase):
         output_activation: OutputActivation = "softmax",
     ) -> None:
         super().__init__(output_activation=output_activation)
-        self._record_init_params(locals())
         self.lstm = nn.LSTM(
             input_size=in_channels,
             hidden_size=hidden_size,
@@ -591,7 +587,6 @@ class PatchTST(ModelBase):
         output_activation: OutputActivation = "softmax",
     ) -> None:
         super().__init__(output_activation=output_activation)
-        self._record_init_params(locals())
         if d_model % nhead != 0:
             msg = f"d_model ({d_model}) must be divisible by nhead ({nhead})."
             raise ValueError(msg)
@@ -808,7 +803,6 @@ class XLSTM(ModelBase):
         output_activation: OutputActivation = "softmax",
     ) -> None:
         super().__init__(output_activation=output_activation)
-        self._record_init_params(locals())
         if embed_dim % num_heads != 0:
             msg = (
                 f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})."

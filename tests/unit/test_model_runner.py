@@ -1,12 +1,8 @@
 """Unit tests for the runner's model dispatch - builds and reloads, trains none."""
 
-import json
-
-import experiment_runner.main as runner_main
 import pytest
 import torch
 from experiment_runner.main import _build_model
-from torch import nn
 
 from xai4tsc.models.base import ModelBase
 from xai4tsc.models.models import FCN
@@ -49,37 +45,6 @@ def test_init_params_contradicting_the_checkpoint_raise(tmp_path):
     }
 
     with pytest.raises(ValueError, match=r"num_classes: 5 \(checkpoint: 2\)"):
-        _build_model(entry, "cpu", tmp_path)
-
-
-class _Unrecorded(ModelBase):
-    """A class that does not record its constructor arguments."""
-
-    def __init__(self, num_classes: int = 2):
-        super().__init__()
-        self.fc = nn.Linear(1, num_classes)
-
-    def forward(self, x):
-        return self.fc(x.mean(-1))
-
-
-@pytest.mark.unit
-def test_conflict_is_caught_for_a_class_that_records_no_arguments(
-    tmp_path, monkeypatch
-):
-    # The config file is the record, not _init_params, which stays empty here.
-    monkeypatch.setitem(runner_main.MODELS, "unrecorded", _Unrecorded)
-    ckpt = tmp_path / "Unrecorded_epoch_1.pt"
-    torch.save(_Unrecorded(num_classes=3).state_dict(), ckpt)
-    config = {"class": "_Unrecorded", "init_params": {"num_classes": 3}, "epoch": 1}
-    ModelBase.config_path_for(ckpt).write_text(json.dumps(config))
-    entry = {
-        "model": "Unrecorded",
-        "model_ckpt_path": str(ckpt),
-        "init_params": {"num_classes": 5},
-    }
-
-    with pytest.raises(ValueError, match=r"num_classes: 5 \(checkpoint: 3\)"):
         _build_model(entry, "cpu", tmp_path)
 
 

@@ -5,7 +5,7 @@ import json
 import logging
 import math
 import warnings
-from abc import ABC, abstractmethod
+from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal
@@ -411,7 +411,59 @@ def _display_names(names: Sequence[str] | None, n_classes: int) -> list[str]:
     return resolved
 
 
-class ModelBase(nn.Module, ABC):
+class _RecordsInitParams(ABCMeta):
+    """
+    Metaclass of :class:`ModelBase`: record the constructor arguments of every model.
+
+    Recording happens in ``__call__``, after the outermost ``__init__`` returns, so
+    a subclass of a built-in records its own arguments rather than its parent's,
+    and no subclass has to call anything.  ``deepcopy`` and pickle build objects
+    without ``__call__`` and copy the record along with the other attributes.
+    """
+
+    def __call__(cls, *args: object, **kwargs: object) -> "ModelBase":
+        """
+        Build the model, then store its bound constructor arguments.
+
+        Parameters
+        ----------
+        *args : object
+            Positional constructor arguments.
+        **kwargs : object
+            Keyword constructor arguments.
+
+        Returns
+        -------
+        ModelBase
+            The constructed model, with ``_init_params`` set.
+        """
+        model = super().__call__(*args, **kwargs)
+        signature = inspect.signature(model.__init__)
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        params = {}
+        for name, value in bound.arguments.items():
+            kind = signature.parameters[name].kind
+            if kind is inspect.Parameter.VAR_KEYWORD:
+                params.update(value)
+            elif kind is inspect.Parameter.VAR_POSITIONAL:
+                if value:
+                    warnings.warn(
+                        f"{cls.__name__} was given extra positional arguments "
+                        f"(*{name}), which cannot be rebuilt by keyword, so its "
+                        "checkpoints will not record how to rebuild the model. "
+                        "Load them by passing an instance to load_model.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    return model
+            else:
+                params[name] = value
+        model._init_params = params
+        return model
+
+
+class ModelBase(nn.Module, metaclass=_RecordsInitParams):
     """
     Base class for all time series classification models.
 
@@ -429,16 +481,27 @@ class ModelBase(nn.Module, ABC):
     Until then :attr:`save_path` is ``None`` and the methods that write refuse
     to guess a destination.
 
-    A subclass records its own constructor arguments by calling
-    :meth:`_record_init_params` with ``locals()`` as its first statement, which
-    is what lets a checkpoint describe how to rebuild the model.
+    The constructor arguments a model is built with, defaults included, are
+    recorded automatically, which is what lets a checkpoint describe how to
+    rebuild the model.  Keep them JSON-encodable (numbers, strings, lists); a
+    constructor taking ``*args`` can be trained and saved, but its checkpoints
+    can only be reloaded into an instance.
+
+    Recording is done by the metaclass of ``ModelBase``, which every subclass
+    inherits.  A subclass that also inherits from a class with an unrelated
+    metaclass of its own fails with ``TypeError: metaclass conflict``; define a
+    metaclass deriving from both and pass it explicitly::
+
+        class Meta(type(ModelBase), type(OtherBase)):
+            pass
+
+        class MyModel(ModelBase, OtherBase, metaclass=Meta): ...
 
     Example::
 
         class MyCNN(ModelBase):
             def __init__(self, in_channels: int, num_classes: int):
                 super().__init__()
-                self._record_init_params(locals())
                 self.conv = nn.Conv1d(in_channels, 32, kernel_size=3, padding=1)
                 self.fc = nn.Linear(32, num_classes)
 
@@ -460,7 +523,7 @@ class ModelBase(nn.Module, ABC):
     best_epoch: int | None = None
     """Total epochs of training the best checkpoint represents (``None`` if unknown)."""
     _init_params: dict | None = None
-    """Constructor kwargs stored for checkpoint reloading."""
+    """Constructor arguments recorded at construction, for checkpoint reloading."""
     _loaded_from: Path | None = None
     """Checkpoint this model's weights were loaded from, if any."""
 
@@ -482,34 +545,6 @@ class ModelBase(nn.Module, ABC):
             OutputActivation,
             _OUTPUT_ACTIVATION_HINT,
         )
-
-    def _record_init_params(self, init_locals: dict) -> None:
-        """
-        Record the constructor arguments this model was built with.
-
-        What is recorded is what the model was actually built with, defaults
-        included, so :meth:`save_model` can write a checkpoint that rebuilds
-        the same architecture even if a default changes in a later version.
-
-        Parameters
-        ----------
-        init_locals : dict
-            ``locals()`` from the top of the subclass ``__init__``.  ``self``
-            and the ``__class__`` cell that a zero-argument ``super()`` call
-            puts in scope are dropped; any ``kwargs`` mapping is flattened into
-            the result.
-        """
-        params = {
-            key: value
-            for key, value in init_locals.items()
-            if key != "self" and not key.startswith("__")
-        }
-        # A subclass taking **kwargs would otherwise record the mapping itself
-        # under the key "kwargs", which no constructor accepts back.
-        extra = params.pop("kwargs", None)
-        if isinstance(extra, dict):
-            params.update(extra)
-        self._init_params = params
 
     def configure(
         self,
@@ -1219,8 +1254,9 @@ class ModelBase(nn.Module, ABC):
         The checkpoints this class writes are bare state dicts, which carry no
         record of the class or the constructor arguments they belong to.  This
         file supplies both, so :func:`~xai4tsc.models.models.load_model` can
-        rebuild a checkpoint given only its path and class.  Every built-in records its
-        arguments in its constructor.
+        rebuild a checkpoint given only its path and class.  The arguments are
+        recorded when the model is constructed; a model built with ``*args``
+        has no record and writes no file.
 
         Parameters
         ----------
@@ -1230,7 +1266,7 @@ class ModelBase(nn.Module, ABC):
             Total epochs of training the checkpoint represents; ``None`` when
             that is unknown, which is recorded rather than guessed as ``0``.
         """
-        if not self._init_params:
+        if self._init_params is None:
             return
         cfg = {
             "model": self.name,

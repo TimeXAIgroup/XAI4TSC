@@ -1,5 +1,6 @@
 """Unit tests for model persistence/registry — light torch use, no training."""
 
+import copy
 import csv
 import json
 import pickle
@@ -705,16 +706,6 @@ def test_checkpoint_config_records_resumed_from_when_resumed(tmp_path):
     assert written["epoch"] == 5
 
 
-@pytest.mark.unit
-def test_checkpoint_config_skipped_for_unnamed_model(tmp_path):
-    """A directly-constructed model has no name worth recording (see R28)."""
-    model = _TinyModel()
-
-    model.save_model(tmp_path / "x_epoch_1.pt")
-
-    assert not (tmp_path / "x_epoch_1_config.json").exists()
-
-
 # ── load_model logging and epoch provenance ───────────────────────────────────
 
 _LOGGER = "xai4tsc.models.models"
@@ -847,8 +838,6 @@ def test_explicit_start_epoch_overrides_the_checkpoint(tmp_path):
 @pytest.mark.parametrize("model_class", list(MODELS.values()))
 def test_every_builtin_records_json_safe_init_params(model_class):
     # The sidecar is JSON, and a value it cannot encode means no sidecar at all.
-    # locals() also carries the __class__ cell that a zero-arg super() puts in
-    # scope, which is not encodable - hence the check rather than a spot test.
     model = model_class(in_channels=1, num_classes=2)
 
     assert model._init_params, f"{model_class.__name__} records nothing"
@@ -870,6 +859,64 @@ def test_recorded_params_include_defaults_not_only_what_was_passed():
         "kernel_sizes": (8, 5, 3),
         "output_activation": "softmax",
     }
+
+
+@pytest.mark.unit
+def test_a_custom_model_is_recorded_without_calling_anything(tmp_path):
+    # No call in __init__ and no constructor arguments: the empty record still
+    # writes a sidecar, so the class alone reloads the checkpoint.
+    class _Plain(ModelBase):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(1, 2)
+
+        def forward(self, x):
+            return self.fc(x.mean(-1))
+
+    _Plain().save_model(tmp_path / "_Plain_epoch_1.pt", epoch=1)
+
+    reloaded = load_model(tmp_path / "_Plain_epoch_1.pt", _Plain)
+
+    assert reloaded._init_params == {}
+
+
+@pytest.mark.unit
+def test_a_subclass_of_a_builtin_records_its_own_arguments():
+    # The parent __init__ runs inside the child's, so only the outermost call
+    # may be recorded, or the sidecar names the child with the parent's arguments.
+    class _Wide(FCN):
+        def __init__(self, width: int = 4, **kwargs):
+            super().__init__(filters=(width, width, width), **kwargs)
+
+    model = _Wide(width=8, in_channels=1, num_classes=2)
+
+    assert model._init_params == {"width": 8, "in_channels": 1, "num_classes": 2}
+
+
+@pytest.mark.unit
+def test_extra_positional_arguments_warn_and_record_nothing(tmp_path):
+    class _Variadic(ModelBase):
+        def __init__(self, *sizes):
+            super().__init__()
+            self.fc = nn.Linear(1, 2)
+
+        def forward(self, x):
+            return self.fc(x.mean(-1))
+
+    with pytest.warns(UserWarning, match=r"\*sizes"):
+        model = _Variadic(3, 4)
+
+    model.save_model(tmp_path / "_Variadic_epoch_1.pt", epoch=1)
+    assert model._init_params is None
+    assert not list(tmp_path.glob("*_config.json"))
+
+
+@pytest.mark.unit
+def test_deepcopy_and_pickle_keep_the_record():
+    model = FCN(in_channels=1, num_classes=2)
+
+    assert copy.deepcopy(model)._init_params == model._init_params
+    assert pickle.loads(pickle.dumps(model))._init_params == model._init_params
 
 
 @pytest.mark.unit
@@ -908,7 +955,6 @@ def test_unencodable_init_params_skip_the_sidecar_and_name_the_key(tmp_path, cap
     class _Unencodable(ModelBase):
         def __init__(self, in_channels: int = 1, transform=None):
             super().__init__()
-            self._record_init_params(locals())
             self.fc = nn.Linear(in_channels, 2)
 
         def forward(self, x):
@@ -1589,7 +1635,6 @@ def test_subset_and_bit_accuracy_are_what_they_claim(tmp_path):
 
         def __init__(self):
             super().__init__()
-            self._record_init_params(locals())
             self.output_activation = "sigmoid"
             self.unused = nn.Linear(1, 1)
 

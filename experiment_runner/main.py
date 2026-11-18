@@ -1051,8 +1051,8 @@ def _build_model(entry: dict, device: str, save_path: Path) -> ModelBase:
             device=device,
             save_path=save_path,
         )
-        # Read from the file rather than _init_params, which a class that does
-        # not record its arguments leaves empty.
+        # Read from the file rather than _init_params, which a model built with
+        # *args leaves empty.
         recorded = (
             json.loads(sidecar.read_text()).get("init_params") or {}
             if has_sidecar

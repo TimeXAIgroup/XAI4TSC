@@ -192,6 +192,34 @@ def test_random_branch_passes_count(tmp_path, monkeypatch):
     assert calls["n_samples"] == 3
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "samples",
+    [
+        {"type": "index", "indices": [0]},
+        {"type": "random", "count": 2},
+        {"type": "all"},
+    ],
+    ids=["index", "random", "all"],
+)
+def test_every_branch_passes_the_batchsize(tmp_path, monkeypatch, samples):
+    calls = _patch_recorder(monkeypatch, _make_explanation(_OkEncoder()))
+    cfg = _explainer_config(samples["type"])
+    cfg["samples"] = samples
+
+    runner_explain._generate_explanation(
+        model=object(),
+        data=np.zeros((4, 1, 4), dtype=np.float32),
+        labels=np.array([0, 1, 0, 1]),
+        encoder=_OkEncoder(),
+        config={"results_rel_path": tmp_path},
+        explainer_config=cfg,
+        batchsize=16,
+    )
+
+    assert calls["batchsize"] == 16
+
+
 # ── artifact saving ─────────────────────────────────────────────────────────────
 
 

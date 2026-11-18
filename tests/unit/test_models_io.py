@@ -1000,6 +1000,21 @@ def test_predict_with_multi_hot_labels_skips_the_accuracy(caplog):
 
 
 @pytest.mark.unit
+def test_predict_batches_and_keeps_the_result():
+    model = _build(_TINY_FCN, device="cpu")
+    data = np.random.default_rng(0).standard_normal((10, 1, 16)).astype(np.float32)
+    sizes = []
+    model.register_forward_pre_hook(lambda _m, args: sizes.append(len(args[0])))
+
+    classes, probs = model.predict(data, batchsize=4)
+
+    assert sizes == [4, 4, 2]
+    one_classes, one_probs = model.predict(data)
+    np.testing.assert_array_equal(classes, one_classes)
+    np.testing.assert_allclose(probs, one_probs, rtol=1e-6)
+
+
+@pytest.mark.unit
 def test_predict_probs_works_on_a_bare_nn_module():
     """The point of the helper: no ModelBase, so no .predict to call."""
     bare = nn.Sequential(nn.Flatten(), nn.Linear(16, 3))

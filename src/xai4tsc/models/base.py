@@ -615,7 +615,12 @@ class ModelBase(nn.Module, ABC):
 
     # ── Inference ───────────────────────────────────────────────────────────
 
-    def predict(self, data: np.ndarray, labels: np.ndarray | None = None) -> tuple:
+    def predict(
+        self,
+        data: np.ndarray,
+        labels: np.ndarray | None = None,
+        batchsize: int | None = None,
+    ) -> tuple:
         """
         Run inference on a numpy array.
 
@@ -627,6 +632,10 @@ class ModelBase(nn.Module, ABC):
             Ground-truth class indices for accuracy logging. 2-D (multi-hot)
             labels are not logged: one argmax per sample has no accuracy
             against several true classes.
+        batchsize : int, optional
+            Samples per forward pass, see
+            :func:`~xai4tsc.models.base.predict_probs`. ``None`` runs all of
+            *data* at once.
 
         Returns
         -------
@@ -636,7 +645,7 @@ class ModelBase(nn.Module, ABC):
         self.eval()
         # Models emit raw logits; predict_probs softmaxes them so the returned array
         # is a true probability distribution (argmax is unchanged by softmax).
-        out_probs = predict_probs(self, data)
+        out_probs = predict_probs(self, data, batchsize)
         out_classes = np.argmax(out_probs, axis=1)
         if labels is not None and np.ndim(labels) == 1:
             accuracy = sum(out_classes == labels) / len(labels)

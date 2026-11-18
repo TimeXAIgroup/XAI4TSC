@@ -485,3 +485,50 @@ def test_without_labels_a_sigmoid_head_is_explained_per_output(monkeypatch):
         targets="predicted",
     )
     np.testing.assert_array_equal(exp.target_mask, np.array([[True], [False], [True]]))
+
+
+class _ZeroExplainer(ExplainerBase):
+    """Attributes nothing, so a test sees only generate_explanation's own calls."""
+
+    explanation_type = "feature_attribution"
+
+    def explain(self, model, exp, device, targets, **kwargs):
+        return np.zeros_like(exp.data)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("per_output", [False, True], ids=["argmax", "per_output"])
+def test_predicted_targets_are_queried_in_batches(monkeypatch, per_output):
+    data = np.random.default_rng(0).standard_normal((10, 1, 16)).astype(np.float32)
+    model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(16, 3))
+    labels = np.zeros((10, 3), dtype=int) if per_output else np.zeros(10, dtype=int)
+    if per_output:
+        model.output_activation = "sigmoid"
+    seen = []
+    real = xai_explain.predict_probs
+
+    def spy(model, data, batchsize=None):
+        seen.append(batchsize)
+        return real(model, data, batchsize)
+
+    def run(batchsize):
+        return generate_explanation(
+            _ZeroExplainer(),
+            model,
+            data,
+            labels,
+            indices=list(range(10)),
+            batchsize=batchsize,
+        )
+
+    one_pass = run(None)
+    monkeypatch.setattr(xai_explain, "predict_probs", spy)
+    batched = run(3)
+
+    assert 3 in seen
+    if per_output:
+        np.testing.assert_array_equal(batched.target_mask, one_pass.target_mask)
+    else:
+        np.testing.assert_array_equal(
+            batched.explained_targets, one_pass.explained_targets
+        )

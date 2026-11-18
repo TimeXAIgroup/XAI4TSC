@@ -521,6 +521,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                 metadata=test_metadata,
                                 explanation_dir=explanation_dir,
                                 data_domain=ds.data_domain,
+                                batchsize=model_config["hyperparams"]["batchsize"],
                             )
 
                             logger.info(

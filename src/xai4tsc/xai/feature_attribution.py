@@ -267,6 +267,12 @@ class TSHAPExplainer(PerturbationExplainer):
         ``(model, data, params, seed)``. ``None`` draws from OS entropy and is
         not reproducible. Unused by the default ``"centroid"`` baseline, which
         draws nothing.
+    batch_size : int, optional
+        Series per forward pass when scoring the masked variants of a sample,
+        about twice the number of evaluated window starts (``T / stride``). On a
+        long series that is thousands of full-length series, so a batch size
+        bounds the activation memory. ``None`` (default) scores them in one
+        pass; the result is the same either way.
     """
 
     explanation_type = "feature_attribution"
@@ -284,6 +290,7 @@ class TSHAPExplainer(PerturbationExplainer):
         roi: bool = False,
         background_data: np.ndarray | None = None,
         seed: int | None = DEFAULT_SEED,
+        batch_size: int | None = None,
     ) -> None:
         _check_option("channel_mode", channel_mode, ChannelMode)
         _check_option("perturb_baseline", perturb_baseline, Baseline)
@@ -305,6 +312,7 @@ class TSHAPExplainer(PerturbationExplainer):
         self.roi = bool(roi)
         self.n_perturb_samples = max(1, int(n_perturb_samples))
         self.seed = seed
+        self.batch_size = batch_size
 
         self.perturb_baseline = perturb_baseline
         self.centroid: np.ndarray | None = None
@@ -335,7 +343,9 @@ class TSHAPExplainer(PerturbationExplainer):
         data = np.asarray(exp.data, dtype=np.float32)
         n_samples, _, n_timesteps = data.shape
         if targets is None:
-            targets = predict_probs(model, data).argmax(axis=1).tolist()
+            targets = (
+                predict_probs(model, data, self.batch_size).argmax(axis=1).tolist()
+            )
         w_l = self._window_len(n_timesteps)
 
         # Rebuilt per call so repeated explanations of one input agree; a
@@ -432,7 +442,7 @@ class TSHAPExplainer(PerturbationExplainer):
     ) -> np.ndarray:
         """Return the *target*-class probability for each series in *batch*."""
         batch = np.ascontiguousarray(batch, dtype=np.float32)
-        return predict_probs(model, batch)[:, target]
+        return predict_probs(model, batch, self.batch_size)[:, target]
 
     def _full_background(self, x: np.ndarray, prng: np.random.Generator) -> np.ndarray:
         """Replace every timestep of *x* with the chosen baseline → ``x̄``."""

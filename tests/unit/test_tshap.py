@@ -415,3 +415,24 @@ def test_tshap_infers_targets_from_a_bare_nn_module():
     )
 
     assert out.shape == data.shape
+
+
+@pytest.mark.unit
+def test_batch_size_bounds_each_forward_pass_and_keeps_the_result():
+    # The masked variants of one sample number about 2 T / stride, which on a
+    # long series is thousands of full-length series in one forward pass.
+    data = np.random.default_rng(0).standard_normal((2, 1, 40)).astype(np.float32)
+    model = _SumModel()
+    sizes = []
+    model.register_forward_pre_hook(lambda _m, args: sizes.append(len(args[0])))
+    params = {"window_length": 5, "stride": 1, "perturb_baseline": "mean"}
+
+    one_pass = TSHAPExplainer(**params).explain(model, _make_exp(data), "cpu", None)
+    assert max(sizes) > 7, "the unbatched variants exceed the bound below"
+    sizes.clear()
+    batched = TSHAPExplainer(**params, batch_size=7).explain(
+        model, _make_exp(data), "cpu", None
+    )
+
+    assert max(sizes) <= 7
+    np.testing.assert_allclose(batched, one_pass, rtol=1e-6)

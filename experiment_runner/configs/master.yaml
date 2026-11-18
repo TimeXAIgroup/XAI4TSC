@@ -375,6 +375,8 @@ explanation_config:
                             #     (Algorithm 2; sharper, higher precision)
                             #   seed: 0xDEADBEEF           seed for the "random" baseline; a local
                             #     generator is rebuilt per call, so repeated explanations agree
+                            #   batch_size: null           series per forward pass over the masked
+                            #     variants (~2 T / stride per sample); null = one pass
     - method: SIGN          # wrapper: extends a gradient method with the SIGN rule
                             #   (Gumpfer et al. 2023)
       base:                 # REQUIRED: the gradient method SIGN wraps, with its own params

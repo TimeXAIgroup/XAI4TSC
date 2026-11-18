@@ -206,6 +206,7 @@ def _generate_explanation(
     explanation_dir: Path | None = None,
     data_domain: str | Domain = "time",
     seed: int | None = None,
+    batchsize: int | None = None,
 ) -> Explanation:
     """
     Runner wrapper: unpacks config dicts and delegates to generate_explanation().
@@ -255,6 +256,9 @@ def _generate_explanation(
         its wrapped base's) when the config did not state one. The explainer
         built with it is stored on ``Explanation.explainer``, which the
         re-explaining metrics copy.
+    batchsize : int, optional
+        Samples per forward pass when the model is queried for its predictions;
+        the model entry's ``hyperparams.batchsize``.
 
     Returns
     -------
@@ -319,6 +323,7 @@ def _generate_explanation(
             visualization_type=visualization_type,
             data_domain=data_domain,
             threshold=explainer_config["threshold"],
+            batchsize=batchsize,
         )
     # Explain random samples
     elif explainer_config["samples"]["type"] == "random":
@@ -338,6 +343,7 @@ def _generate_explanation(
             visualization_type=visualization_type,
             data_domain=data_domain,
             threshold=explainer_config["threshold"],
+            batchsize=batchsize,
         )
     else:
         # "all" case
@@ -356,6 +362,7 @@ def _generate_explanation(
             visualization_type=visualization_type,
             data_domain=data_domain,
             threshold=explainer_config["threshold"],
+            batchsize=batchsize,
         )
     # Attach per-sample ground-truth metadata for the explained samples (aligned
     # to explanation.indices) so ground-truth metrics (e.g. TimeFrequencyAUC) can

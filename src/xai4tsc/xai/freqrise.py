@@ -74,7 +74,8 @@ class FreqRISEExplainer(PerturbationExplainer):
     Parameters
     ----------
     batch_size : int
-        Number of masks evaluated per forward pass.
+        Number of masks evaluated per forward pass. Also the batch size when
+        :meth:`explain` picks the predicted classes itself (no *targets*).
     num_batches : int
         Number of mask batches; the total mask count is
         ``num_batches * batch_size``.
@@ -164,7 +165,9 @@ class FreqRISEExplainer(PerturbationExplainer):
         if isinstance(self.transform, RFFTransform):
             self.transform.n = timesteps
         if targets is None:
-            targets = predict_probs(model, exp.data).argmax(axis=1).tolist()
+            targets = (
+                predict_probs(model, exp.data, self.batch_size).argmax(axis=1).tolist()
+            )
 
         model = model.eval().to(device)
         spatial_dims = 2 if self.domain == "stft" else 1

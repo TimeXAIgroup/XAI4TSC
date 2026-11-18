@@ -39,7 +39,7 @@ from xai4tsc.evaluation.evaluate import (
     required_domains_for,
 )
 from xai4tsc.models.base import ModelBase
-from xai4tsc.models.models import load_model
+from xai4tsc.models.models import infer_init_params, load_model
 from xai4tsc.utils import resolve_rng
 from xai4tsc.utils.utils import dict_to_args
 from xai4tsc.xai import is_multi_target
@@ -346,41 +346,15 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                 # dataset iteration via the shared YAML config object.
                 model_config = copy.deepcopy(model_config)
                 try:
-                    # Auto-detect num_classes and in_channels when not explicitly set.
-                    init_params = model_config.setdefault("init_params", {})
-                    if init_params.get("num_classes") is None:
-                        if hasattr(encoder, "classes_"):
-                            init_params["num_classes"] = len(encoder.classes_)
-                        else:
-                            init_params["num_classes"] = int(
-                                np.unique(train_labels).size
-                            )
-                        logger.info(
-                            "Auto-detected num_classes=%d for dataset '%s'",
-                            init_params["num_classes"],
-                            dataset["dataset"],
-                        )
-                    if init_params.get("in_channels") is None:
-                        init_params["in_channels"] = int(train_data.shape[1])
-                        logger.info(
-                            "Auto-detected in_channels=%d for dataset '%s'",
-                            init_params["in_channels"],
-                            dataset["dataset"],
-                        )
-                    # The target rank says which task is at hand: a 2-D
-                    # target is one column per output, so the outputs do not
-                    # compete and a softmax over them would be wrong everywhere
-                    # predict_probs is read. Derived here rather than configured,
-                    # because the encoder already decided it.
-                    if init_params.get("output_activation") is None:
-                        init_params["output_activation"] = (
-                            "sigmoid" if train_labels.ndim > 1 else "softmax"
-                        )
-                        logger.info(
-                            "Auto-detected output_activation=%s for dataset '%s'",
-                            init_params["output_activation"],
-                            dataset["dataset"],
-                        )
+                    given = model_config.get("init_params") or {}
+                    model_config["init_params"] = infer_init_params(
+                        train_data, train_labels, encoder, **given
+                    )
+                    inferred = {
+                        key
+                        for key, value in model_config["init_params"].items()
+                        if given.get(key) is None and value is not None
+                    }
 
                     model_path = dataset_path / model_id
                     model_path.mkdir(parents=True, exist_ok=True)
@@ -404,7 +378,9 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                     seed_globals(model_seed)
 
                     # Load the model
-                    model_wrapper = _build_model(model_config, device, model_path)
+                    model_wrapper = _build_model(
+                        model_config, device, model_path, inferred
+                    )
 
                     # Should the model be trained
                     if not model_config.get("train"):
@@ -1008,7 +984,9 @@ def _run(config: dict, issues: ConfigIssues) -> int:
     )
 
 
-def _build_model(entry: dict, device: str, save_path: Path) -> ModelBase:
+def _build_model(
+    entry: dict, device: str, save_path: Path, inferred: set[str] = frozenset()
+) -> ModelBase:
     """
     Construct or reload the model a resolved ``models`` entry names.
 
@@ -1027,6 +1005,9 @@ def _build_model(entry: dict, device: str, save_path: Path) -> ModelBase:
         Compute device.
     save_path : Path
         The model's results directory.
+    inferred : set of str, optional
+        ``init_params`` keys taken from the dataset rather than the entry; a
+        conflict on one says the checkpoint belongs to another dataset.
 
     Returns
     -------
@@ -1059,7 +1040,10 @@ def _build_model(entry: dict, device: str, save_path: Path) -> ModelBase:
             else {}
         )
         conflicts = [
-            f"{key}: {value!r} (checkpoint: {recorded[key]!r})"
+            f"the checkpoint was trained with {key}={recorded[key]!r}, this "
+            f"dataset has {value!r}"
+            if key in inferred
+            else f"{key}: {value!r} (checkpoint: {recorded[key]!r})"
             for key, value in params.items()
             if key in recorded and recorded[key] != value
         ]
@@ -1067,10 +1051,9 @@ def _build_model(entry: dict, device: str, save_path: Path) -> ModelBase:
             raise ValueError(
                 f"init_params of model {entry['model']!r} contradict "
                 f"{sidecar.name}, which the weights were trained with: "
-                f"{'; '.join(conflicts)}. num_classes, in_channels and "
-                "output_activation are taken from the dataset when not set, so "
-                "set them to the checkpoint's values, or point model_ckpt_path at "
-                "a checkpoint trained on this dataset."
+                f"{'; '.join(conflicts)}. Point model_ckpt_path at a checkpoint "
+                "trained on this dataset, or set init_params to the checkpoint's "
+                "values."
             )
         return model.configure(name=entry["model"])
     model = model_class(**params)

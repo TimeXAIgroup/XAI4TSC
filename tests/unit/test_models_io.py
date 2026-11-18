@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from sklearn.metrics import confusion_matrix, roc_auc_score
+from sklearn.preprocessing import LabelEncoder
 from torch import nn
 
 from xai4tsc.models.base import (
@@ -28,6 +29,7 @@ from xai4tsc.models.models import (
     ResNet,
     _parallel_mlstm,
     _ResidualBlock,
+    infer_init_params,
     load_model,
 )
 
@@ -1779,3 +1781,58 @@ def test_an_output_with_one_class_present_keeps_a_nan_auc(tmp_path):
     assert "partial, 2/3 outputs" in results["auc"]
     csv = next(tmp_path.glob("*_test_per_class.csv")).read_text().splitlines()
     assert csv[3].split(",")[-1] == "nan", "the empty output reports no AUC"
+
+
+# ── infer_init_params ─────────────────────────────────────────────────────────
+
+_DATA = np.zeros((4, 3, 16), dtype=np.float32)
+
+
+@pytest.mark.unit
+def test_single_label_targets_infer_a_softmax_head():
+    params = infer_init_params(_DATA, np.array([0, 2, 1, 0]))
+
+    assert params == {
+        "num_classes": 3,
+        "in_channels": 3,
+        "output_activation": "softmax",
+    }
+
+
+@pytest.mark.unit
+def test_multi_hot_targets_infer_one_sigmoid_output_per_column():
+    # np.unique on multi-hot rows would count the values 0 and 1, not the labels.
+    labels = np.array([[1, 0, 1, 0], [0, 1, 1, 0], [0, 0, 0, 0], [1, 1, 0, 0]])
+
+    params = infer_init_params(_DATA, labels)
+
+    assert params == {
+        "num_classes": 4,
+        "in_channels": 3,
+        "output_activation": "sigmoid",
+    }
+
+
+@pytest.mark.unit
+def test_a_class_missing_from_the_labels_still_counts():
+    # Without an encoder the highest index is the evidence; with one, its classes_.
+    assert infer_init_params(_DATA, np.array([0, 3, 0, 3]))["num_classes"] == 4
+    encoder = LabelEncoder().fit(["a", "b", "c", "d", "e"])
+    assert infer_init_params(_DATA, np.array([0, 1, 0, 1]), encoder)["num_classes"] == 5
+
+
+@pytest.mark.unit
+def test_given_values_win_and_none_counts_as_not_given(caplog):
+    with caplog.at_level("INFO", logger="xai4tsc.models.models"):
+        params = infer_init_params(
+            _DATA, np.array([0, 1, 1, 0]), num_classes=7, in_channels=None, depth=2
+        )
+
+    assert params == {
+        "num_classes": 7,
+        "in_channels": 3,
+        "depth": 2,
+        "output_activation": "softmax",
+    }
+    assert "in_channels=3" in caplog.text
+    assert "num_classes" not in caplog.text

@@ -1,4 +1,4 @@
-"""Built-in models (``FCN``, ...), ``MODELS`` registry, ``load_model()``."""
+"""Built-in models, the ``MODELS`` catalog, ``load_model``, ``infer_init_params``."""
 
 import json
 import logging
@@ -6,6 +6,7 @@ import math
 import re
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812 — PyTorch ecosystem convention
 from torch import nn
@@ -155,6 +156,59 @@ def load_model(
         else "training history unknown",
     )
     return model
+
+
+def infer_init_params(
+    data: np.ndarray,
+    labels: np.ndarray,
+    encoder: object | None = None,
+    **given: object,
+) -> dict:
+    """
+    Fill in the constructor arguments a dataset determines.
+
+    ``num_classes``, ``in_channels`` and ``output_activation`` follow from the
+    data, so a model can be built without restating them.  A value in *given*
+    wins; ``None`` counts as not given.  Each inferred value is logged.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Training data, shape ``(B, C, T)``.
+    labels : np.ndarray
+        Encoded training labels: 1-D class indices, or a 2-D array with one
+        column per model output.
+    encoder : object, optional
+        The fitted label encoder.  Its ``classes_`` give ``num_classes``, which
+        then counts classes absent from *labels* too.  Without one,
+        ``num_classes`` is the column count of 2-D labels, or the largest
+        class index plus one for 1-D labels.
+    **given : object
+        Constructor arguments already chosen; passed through unchanged.
+
+    Returns
+    -------
+    dict
+        *given* with the missing values filled in.
+    """
+    labels = np.asarray(labels)
+    inferred = {}
+    if given.get("num_classes") is None:
+        if hasattr(encoder, "classes_"):
+            inferred["num_classes"] = len(encoder.classes_)
+        elif labels.ndim > 1:
+            inferred["num_classes"] = int(labels.shape[1])
+        else:
+            inferred["num_classes"] = int(labels.max()) + 1
+    if given.get("in_channels") is None:
+        inferred["in_channels"] = int(data.shape[1])
+    # A 2-D target is one column per output: the outputs do not compete, so a
+    # softmax over them would be wrong everywhere predict_probs is read.
+    if given.get("output_activation") is None:
+        inferred["output_activation"] = "sigmoid" if labels.ndim > 1 else "softmax"
+    for key, value in inferred.items():
+        logger.info("Inferred %s=%r from the data.", key, value)
+    return {**given, **inferred}
 
 
 class FCN(ModelBase):

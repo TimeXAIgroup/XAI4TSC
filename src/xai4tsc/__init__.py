@@ -46,6 +46,7 @@ from .models import (
     ModelBase,
     PatchTST,
     ResNet,
+    infer_init_params,
     load_model,
 )
 from .utils import (
@@ -108,6 +109,7 @@ __all__ = [  # noqa: RUF022 — grouped by role, not alphabetical
     "resolve_rng",
     # Entry points
     "load_model",
+    "infer_init_params",
     "generate_explanation",
     "evaluate",
     # Logging

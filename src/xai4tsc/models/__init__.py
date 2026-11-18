@@ -25,6 +25,7 @@ from .models import (
     LeNet,
     PatchTST,
     ResNet,
+    infer_init_params,
     load_model,
 )
 
@@ -37,6 +38,7 @@ __all__ = [
     "ModelBase",
     "PatchTST",
     "ResNet",
+    "infer_init_params",
     "load_model",
     "predict_probs",
 ]

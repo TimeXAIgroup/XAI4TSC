@@ -49,6 +49,23 @@ def test_init_params_contradicting_the_checkpoint_raise(tmp_path):
 
 
 @pytest.mark.unit
+def test_an_inferred_value_contradicting_the_checkpoint_names_the_dataset(tmp_path):
+    # The user never wrote num_classes, so the message speaks of the dataset.
+    _, ckpt = _checkpoint(tmp_path)
+    entry = {
+        "model": "FCN",
+        "model_ckpt_path": str(ckpt),
+        "init_params": {"in_channels": 1, "num_classes": 5},
+    }
+
+    with pytest.raises(
+        ValueError,
+        match=r"the checkpoint was trained with num_classes=2, this dataset has 5",
+    ):
+        _build_model(entry, "cpu", tmp_path, inferred={"num_classes"})
+
+
+@pytest.mark.unit
 def test_checkpoint_without_config_file_loads_into_the_entry_model(tmp_path):
     original, ckpt = _checkpoint(tmp_path)
     ModelBase.config_path_for(ckpt).unlink()

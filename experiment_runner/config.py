@@ -368,34 +368,21 @@ def _resolve_entries(config: dict) -> None:
         block[list_key] = resolved_entries
 
 
-_LEGACY_TRAIN_VALUES = frozenset({"till_epoch", "for_epochs"})
-
-
-def _normalize_train_switch(
-    train_config: dict, issues: "ConfigIssues | None" = None
-) -> None:
+def _validate_train_switch(train_config: dict) -> None:
     """
-    Normalise every ``train`` value in *train_config* to a bool or ``None``.
+    Check that every ``train`` value in *train_config* is a bool or ``None``.
 
-    ``train`` is a switch: any value read as true trains, ``false`` or absent does
-    not.  The
-    legacy values ``"till_epoch"`` and ``"for_epochs"`` never differed in
-    behaviour - neither was ever read - so both normalise to ``True`` with one
-    deprecation warning per run.  Rewriting here means the runner only ever sees
-    a bool or ``None``.
+    ``train`` is a switch: ``true`` trains, ``false`` or absent does not.
 
     Parameters
     ----------
     train_config : dict
-        The ``train_config`` section, modified in place.
-    issues : ConfigIssues, optional
-        Collector for the deprecation warning.  When omitted it is logged
-        directly.
+        The ``train_config`` section.
 
     Raises
     ------
     ValueError
-        If a ``train`` value is a string that is not a recognised legacy value.
+        If a ``train`` value is neither a bool nor ``None``.
     """
     targets = [("train_config.default_settings", train_config.get("default_settings"))]
     targets += [
@@ -403,16 +390,11 @@ def _normalize_train_switch(
         for i, entry in enumerate(train_config.get("models", []))
     ]
 
-    deprecated_used = False
     for where, block in targets:
         if not isinstance(block, dict) or "train" not in block:
             continue
         value = block["train"]
         if value is None or isinstance(value, bool):
-            continue
-        if isinstance(value, str) and value.lower() in _LEGACY_TRAIN_VALUES:
-            block["train"] = True
-            deprecated_used = True
             continue
         err_msg = (
             f"Invalid 'train' value {value!r} in {where}. "
@@ -420,18 +402,6 @@ def _normalize_train_switch(
         )
         logger.error(err_msg)
         raise ValueError(err_msg)
-
-    if deprecated_used:
-        message = (
-            "'train' values 'till_epoch' / 'for_epochs' are deprecated and were "
-            "treated as true. Neither was ever read, so they behaved identically; "
-            "use 'train: true'. 'epochs' is the number of epochs to run in this "
-            "call, and a run resuming from a checkpoint continues its epoch count."
-        )
-        if issues is None:
-            logger.warning(message)
-        else:
-            issues.warn("train_config", message)
 
 
 class ConfigIssues:
@@ -1502,7 +1472,7 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
     issues = ConfigIssues() if issues is None else issues
 
     _validate_framework_version(config, issues)
-    _normalize_train_switch(config["train_config"], issues)
+    _validate_train_switch(config["train_config"])
     _validate_general_seeding(config.get("general", {}), issues)
     _validate_data_splits(config, issues)
     _validate_encoders(config, issues)

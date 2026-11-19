@@ -193,6 +193,23 @@ def test_random_branch_passes_count(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
+def test_all_branch_passes_every_index(tmp_path, monkeypatch):
+    calls = _patch_recorder(monkeypatch, _make_explanation(_OkEncoder()))
+
+    runner_explain._generate_explanation(
+        model=object(),
+        data=np.zeros((4, 1, 4), dtype=np.float32),
+        labels=np.array([0, 1, 0, 1]),
+        encoder=_OkEncoder(),
+        config={"results_rel_path": tmp_path},
+        explainer_config=_explainer_config("all"),
+    )
+
+    assert calls["indices"] == [0, 1, 2, 3]
+    assert "n_samples" not in calls
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     "samples",
     [

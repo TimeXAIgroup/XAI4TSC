@@ -306,64 +306,30 @@ def _generate_explanation(
         )
     visualization_type = explainer_config["visualization_type"]
 
-    # Explain only certain samples addressed by index
-    if explainer_config["samples"]["type"] == "index":
-        explanation = generate_explanation(
-            explainer=explainer,
-            model=model,
-            data=data,
-            labels=labels,
-            targets=explainer_config["target"],
-            call_params=call_params,
-            encoder=encoder,
-            indices=explainer_config["samples"]["indices"],
-            prng=prng,
-            device=device,
-            save_path=explanation_dir,
-            visualization_type=visualization_type,
-            data_domain=data_domain,
-            threshold=explainer_config["threshold"],
-            batchsize=batchsize,
-        )
-    # Explain random samples
-    elif explainer_config["samples"]["type"] == "random":
-        explanation = generate_explanation(
-            explainer=explainer,
-            model=model,
-            data=data,
-            labels=labels,
-            targets=explainer_config["target"],
-            call_params=call_params,
-            encoder=encoder,
-            indices=None,
-            n_samples=explainer_config["samples"]["count"],
-            prng=prng,
-            device=device,
-            save_path=explanation_dir,
-            visualization_type=visualization_type,
-            data_domain=data_domain,
-            threshold=explainer_config["threshold"],
-            batchsize=batchsize,
-        )
-    else:
-        # "all" case
-        explanation = generate_explanation(
-            explainer=explainer,
-            model=model,
-            data=data,
-            labels=labels,
-            targets=explainer_config["target"],
-            call_params=call_params,
-            encoder=encoder,
-            indices=list(np.arange(len(data)).tolist()),
-            prng=prng,
-            device=device,
-            save_path=explanation_dir,
-            visualization_type=visualization_type,
-            data_domain=data_domain,
-            threshold=explainer_config["threshold"],
-            batchsize=batchsize,
-        )
+    samples = explainer_config["samples"]
+    if samples["type"] == "index":
+        selection = {"indices": samples["indices"]}
+    elif samples["type"] == "random":
+        selection = {"indices": None, "n_samples": samples["count"]}
+    else:  # "all"
+        selection = {"indices": list(range(len(data)))}
+    explanation = generate_explanation(
+        explainer=explainer,
+        model=model,
+        data=data,
+        labels=labels,
+        targets=explainer_config["target"],
+        call_params=call_params,
+        encoder=encoder,
+        prng=prng,
+        device=device,
+        save_path=explanation_dir,
+        visualization_type=visualization_type,
+        data_domain=data_domain,
+        threshold=explainer_config["threshold"],
+        batchsize=batchsize,
+        **selection,
+    )
     # Attach per-sample ground-truth metadata for the explained samples (aligned
     # to explanation.indices) so ground-truth metrics (e.g. TimeFrequencyAUC) can
     # read it via the evaluator's metadata injection.

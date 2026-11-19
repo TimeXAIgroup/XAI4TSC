@@ -396,7 +396,7 @@ explanation_config:
           win_length: 64
           hop_length: 32
                             # params (defaults from FreqRISEExplainer):
-                            #   batch_size: 10             masks per forward batch
+                            #   masks_per_batch: 10        masks per forward pass
                             #   num_batches: 300           mask batches to average over
                             #   num_cells: 8               coarse mask-grid resolution;
                             #     num_cells//2 MUST be < the smallest transform dim

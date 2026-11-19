@@ -76,7 +76,13 @@ def test_freqrise_fft_exposes_rfftransform():
     model = _TinyNet(1, 32, 2).eval()
     exp = _explain(
         "freqrise",
-        {"domain": "fft", "num_batches": 2, "batch_size": 2, "num_cells": 8, "seed": 0},
+        {
+            "domain": "fft",
+            "num_batches": 2,
+            "masks_per_batch": 2,
+            "num_cells": 8,
+            "seed": 0,
+        },
         data,
         np.array([0, 1], dtype=np.int64),
         model,
@@ -129,7 +135,13 @@ def test_frequency_perturbation_on_real_relevance():
     model = _TinyNet(1, 32, 3).eval()
     exp = _explain(
         "freqrise",
-        {"domain": "fft", "num_batches": 3, "batch_size": 4, "num_cells": 8, "seed": 0},
+        {
+            "domain": "fft",
+            "num_batches": 3,
+            "masks_per_batch": 4,
+            "num_cells": 8,
+            "seed": 0,
+        },
         data,
         labels,
         model,
@@ -175,7 +187,13 @@ def test_frequency_perturbation_aoc_mode():
     model = _TinyNet(1, 32, 2).eval()
     exp = _explain(
         "freqrise",
-        {"domain": "fft", "num_batches": 2, "batch_size": 4, "num_cells": 8, "seed": 0},
+        {
+            "domain": "fft",
+            "num_batches": 2,
+            "masks_per_batch": 4,
+            "num_cells": 8,
+            "seed": 0,
+        },
         data,
         labels,
         model,
@@ -208,6 +226,29 @@ def test_frequency_perturbation_puts_the_model_in_eval_mode():
 
     assert not model.training
     np.testing.assert_array_equal(first, second)
+
+
+@pytest.mark.unit
+def test_frequency_perturbation_batches_its_forward_passes(monkeypatch):
+    # A large test set would otherwise go through the model in one pass per step.
+    import xai4tsc.evaluation.frequency_evaluate as fe
+
+    data = np.random.default_rng(6).standard_normal((5, 1, 32)).astype(np.float32)
+    labels = np.array([0, 1, 0, 1, 0], dtype=np.int64)
+    model = _TinyNet(1, 32, 2).eval()
+    exp = _explain("frequency", {}, data, labels, model)
+    metric = FrequencyEvaluator(features_in_step=4)
+    whole = metric.evaluate(model, exp, data, labels)
+
+    seen = []
+    real = fe.predict_probs
+    monkeypatch.setattr(
+        fe, "predict_probs", lambda m, x, b=None: seen.append(b) or real(m, x, b)
+    )
+    batched = evaluate(metric, model, exp, data, labels, call_params={"batch_size": 2})
+
+    assert set(seen) == {2}
+    np.testing.assert_allclose(batched, whole, rtol=1e-6)
 
 
 # ── TimeFrequency metrics ─────────────────────────────────────────────────────

@@ -60,6 +60,7 @@ def _perturbation_curve(
     return_aoc: bool,
     collect_frames: bool = False,
     frame_sample: int = 0,
+    batch_size: int | None = None,
 ) -> list | tuple[list, dict]:
     """
     Run a domain perturbation curve and return per-sample curves or AOC scores.
@@ -90,6 +91,9 @@ def _perturbation_curve(
         return ``(result, frames)``. Off by default (scoring is unaffected).
     frame_sample : int
         Index of the sample to record frames for when *collect_frames* is set.
+    batch_size : int, optional
+        Samples per forward pass when the perturbed inputs are scored. ``None``
+        runs the whole batch at once.
 
     Returns
     -------
@@ -104,20 +108,20 @@ def _perturbation_curve(
     coeffs = transform.forward(torch.as_tensor(x_batch, dtype=torch.float32))
     coeffs = coeffs.cpu().numpy()
     coeff_shape = coeffs.shape
-    batch_size = coeff_shape[0]
+    n_samples = coeff_shape[0]
 
     a = np.asarray(a_batch)
     a = np.abs(a) if np.iscomplexobj(a) else a
     if a.shape != coeff_shape:
         a = np.broadcast_to(a, coeff_shape)
-    a_flat = a.reshape(batch_size, -1)
+    a_flat = a.reshape(n_samples, -1)
     n_features = a_flat.shape[-1]
     # Most-important coefficient first.
     a_indices = np.argsort(-a_flat, axis=1)
 
     n_steps = math.ceil(n_features / features_in_step)
     per_sample_shape = coeff_shape[1:]
-    perturbed = coeffs.reshape(batch_size, -1).copy()
+    perturbed = coeffs.reshape(n_samples, -1).copy()
 
     preds = []
     time_frames: list = []
@@ -130,8 +134,8 @@ def _perturbation_curve(
         if torch.is_complex(recon):
             recon = recon.real
         recon = recon.cpu().numpy().reshape(x_batch.shape).astype(np.float32)
-        probs = predict_probs(model, recon)
-        preds.append(probs[np.arange(batch_size), y_batch])
+        probs = predict_probs(model, recon, batch_size)
+        preds.append(probs[np.arange(n_samples), y_batch])
         if collect_frames:
             time_frames.append(recon[frame_sample])
             coeff_frames.append(perturbed.reshape(coeff_shape)[frame_sample])
@@ -243,6 +247,7 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
         data: np.ndarray,
         labels: np.ndarray,
         device: str = "cpu",
+        batch_size: int | None = None,
         **kwargs: object,
     ) -> list:
         """
@@ -250,6 +255,30 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
 
         The domain ``transform`` is taken from the constructor if set, else from the
         explanation; complex attributions are reduced to magnitude first.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Any module returning logits.
+        explanation : Explanation
+            The explanation to score; supplies the attribution and its transform.
+        data : np.ndarray
+            Time-domain inputs ``(B, C, T)``.
+        labels : np.ndarray
+            Target class index per sample.
+        device : str
+            Unused; the model is run on its own device.
+        batch_size : int, optional
+            Samples per forward pass, as Quantus' ``batch_size``. Bounds the
+            memory of each step's forward pass; ``None`` (default) runs the whole
+            batch at once. Scores do not depend on it.
+        **kwargs : object
+            Ignored; accepted so the shared evaluation call can pass ``seed``.
+
+        Returns
+        -------
+        list
+            Per-sample perturbation curves, or per-sample AOC scores.
         """
         transform = (
             self.transform if self.transform is not None else explanation.transform
@@ -269,6 +298,7 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
             features_in_step=self.features_in_step,
             perturb_func=self._perturb_func(),
             return_aoc=self.return_aoc_per_sample,
+            batch_size=batch_size,
         )
 
     def animate(

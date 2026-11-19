@@ -368,7 +368,7 @@ def _stochastic_exp(explainer: ExplainerBase):
 
 _STOCHASTIC = {
     "FreqRISE": lambda: FreqRISEExplainer(
-        domain="fft", num_batches=2, batch_size=2, num_cells=4
+        domain="fft", num_batches=2, masks_per_batch=2, num_cells=4
     ),
     "Random_Frequency": RandomFrequencyExplainer,
     "TSHAP": lambda: TSHAPExplainer(

@@ -370,7 +370,7 @@ def _fft():
     return FourierTransform()
 
 
-_FREQRISE_FFT = {"domain": "fft", "num_batches": 5, "batch_size": 4, "seed": 0}
+_FREQRISE_FFT = {"domain": "fft", "num_batches": 5, "masks_per_batch": 4, "seed": 0}
 # Small STFT grid (n_fft=16 → 9 freq bins), so num_cells must stay small.
 _FREQRISE_STFT = {
     **_FREQRISE_FFT,
@@ -440,7 +440,7 @@ def test_freq_explainers_produce_valid_attributions(
             {
                 "domain": "fft",
                 "num_batches": 4,
-                "batch_size": 4,
+                "masks_per_batch": 4,
                 "num_cells": 8,
                 "seed": 0,
             },

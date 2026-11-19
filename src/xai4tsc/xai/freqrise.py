@@ -73,12 +73,12 @@ class FreqRISEExplainer(PerturbationExplainer):
 
     Parameters
     ----------
-    batch_size : int
+    masks_per_batch : int
         Number of masks evaluated per forward pass. Also the batch size when
         :meth:`explain` picks the predicted classes itself (no *targets*).
     num_batches : int
         Number of mask batches; the total mask count is
-        ``num_batches * batch_size``.
+        ``num_batches * masks_per_batch``.
     domain : str
         ``"fft"`` (frequency, via real FFT) or ``"stft"`` (time-frequency).
     transform : DomainTransform, optional
@@ -116,7 +116,7 @@ class FreqRISEExplainer(PerturbationExplainer):
 
     def __init__(
         self,
-        batch_size: int = 10,
+        masks_per_batch: int = 10,
         num_batches: int = 300,
         domain: str = "stft",
         transform: DomainTransform | None = None,
@@ -126,7 +126,7 @@ class FreqRISEExplainer(PerturbationExplainer):
     ) -> None:
         if domain not in ("fft", "stft"):
             raise ValueError(f"domain must be 'fft' or 'stft', got {domain!r}.")
-        self.batch_size = batch_size
+        self.masks_per_batch = masks_per_batch
         self.num_batches = num_batches
         self.domain = domain
         self.transform = check_transform(transform)
@@ -166,7 +166,9 @@ class FreqRISEExplainer(PerturbationExplainer):
             self.transform.n = timesteps
         if targets is None:
             targets = (
-                predict_probs(model, exp.data, self.batch_size).argmax(axis=1).tolist()
+                predict_probs(model, exp.data, self.masks_per_batch)
+                .argmax(axis=1)
+                .tolist()
             )
 
         model = model.eval().to(device)
@@ -217,7 +219,7 @@ class FreqRISEExplainer(PerturbationExplainer):
         importance = torch.zeros(grid, device=device)
         for _ in range(self.num_batches):
             masks = self._sample_masks(
-                self.batch_size, grid, device, generator
+                self.masks_per_batch, grid, device, generator
             )  # (B, *grid)
             masked = coeffs * masks.unsqueeze(1)  # broadcast over channels
             recon = self._from_spectral(masked, timesteps)  # (B, C, T)
@@ -227,7 +229,7 @@ class FreqRISEExplainer(PerturbationExplainer):
             logits = model(recon.float())[:, target]  # ŷ_c per mask
             importance += torch.tensordot(logits, masks, dims=([0], [0]))
 
-        total_masks = self.num_batches * self.batch_size
+        total_masks = self.num_batches * self.masks_per_batch
         return importance / (total_masks * self.probability_of_keep)
 
     def _to_spectral(self, x: torch.Tensor) -> torch.Tensor:

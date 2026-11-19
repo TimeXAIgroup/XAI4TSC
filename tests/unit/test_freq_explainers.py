@@ -214,7 +214,7 @@ def test_freqrise_num_cells_too_large_raises():
         transform=STFTransform(n_fft=16, win_length=16, hop_length=4),
         num_cells=50,
         num_batches=1,
-        batch_size=1,
+        masks_per_batch=1,
     )
     with pytest.raises(ValueError, match="smallest transform dimension"):
         explainer.explain(model, exp, "cpu", [0])
@@ -226,7 +226,7 @@ def test_freqrise_fft_shape_and_domain():
     model = _TinyNet(1, 32, 3).eval()
     exp = _get_explanation(
         explainer=FreqRISEExplainer(
-            domain="fft", num_batches=3, batch_size=4, num_cells=8, seed=0
+            domain="fft", num_batches=3, masks_per_batch=4, num_cells=8, seed=0
         ),
         model=model,
         data=data,
@@ -249,7 +249,7 @@ def test_freqrise_stft_shape_domain_and_seed():
     params = {
         "domain": "stft",
         "num_batches": 3,
-        "batch_size": 4,
+        "masks_per_batch": 4,
         "num_cells": 8,
         "seed": 0,
         "transform": _stft_cfg(),
@@ -299,7 +299,7 @@ def test_freqrise_fft_localizes_to_discriminative_frequency(k0):
     t = np.arange(timesteps)
     data = np.sin(2 * np.pi * k0 * t / timesteps).astype(np.float32)[None, None, :]
     explainer = FreqRISEExplainer(
-        domain="fft", num_batches=200, batch_size=16, num_cells=16, seed=0
+        domain="fft", num_batches=200, masks_per_batch=16, num_cells=16, seed=0
     )
     relevance = explainer.explain(_FFTBinModel(k0), _make_exp(data), "cpu", [1])
     rel = relevance[0, 0]  # (T // 2 + 1,), min-max scaled to [0, 1]
@@ -322,7 +322,7 @@ def test_freqrise_infers_targets_from_a_bare_nn_module():
     data = np.random.randn(1, 1, 32).astype(np.float32)
 
     out = FreqRISEExplainer(
-        domain="fft", num_batches=2, batch_size=2, num_cells=4
+        domain="fft", num_batches=2, masks_per_batch=2, num_cells=4
     ).explain(bare, _make_exp(data), "cpu", targets=None)
 
     assert out.shape[0] == 1
@@ -343,7 +343,7 @@ def test_freqrise_does_not_touch_the_global_torch_rng():
     model = _TinyNet(1, 32, 2)
     data = np.random.default_rng(0).standard_normal((2, 1, 32)).astype(np.float32)
     explainer = FreqRISEExplainer(
-        domain="fft", num_batches=2, batch_size=2, num_cells=4, seed=0
+        domain="fft", num_batches=2, masks_per_batch=2, num_cells=4, seed=0
     )
 
     torch.manual_seed(7)
@@ -361,7 +361,7 @@ def test_freqrise_repeated_calls_on_one_instance_are_identical():
     model = _TinyNet(1, 32, 2)
     data = np.random.default_rng(1).standard_normal((2, 1, 32)).astype(np.float32)
     explainer = FreqRISEExplainer(
-        domain="fft", num_batches=2, batch_size=2, num_cells=4
+        domain="fft", num_batches=2, masks_per_batch=2, num_cells=4
     )
 
     first = explainer.explain(model, _make_exp(data), "cpu", [0, 1])
@@ -381,7 +381,7 @@ def test_freqrise_unseeded_follows_the_ambient_global_stream():
     model = _TinyNet(1, 32, 2)
     data = np.random.default_rng(2).standard_normal((2, 1, 32)).astype(np.float32)
     explainer = FreqRISEExplainer(
-        domain="fft", num_batches=2, batch_size=2, num_cells=4, seed=None
+        domain="fft", num_batches=2, masks_per_batch=2, num_cells=4, seed=None
     )
 
     torch.manual_seed(5)
@@ -442,11 +442,11 @@ class _SoftmaxWeighted(FreqRISEExplainer):
         grid = tuple(coeffs.shape[-spatial_dims:])
         importance = torch.zeros(grid, device=device)
         for _ in range(self.num_batches):
-            masks = self._sample_masks(self.batch_size, grid, device, generator)
+            masks = self._sample_masks(self.masks_per_batch, grid, device, generator)
             recon = self._from_spectral(coeffs * masks.unsqueeze(1), timesteps)
             probs = torch.softmax(model(recon.float()), dim=1)[:, target]
             importance += torch.tensordot(probs, masks, dims=([0], [0]))
-        total = self.num_batches * self.batch_size
+        total = self.num_batches * self.masks_per_batch
         return importance / (total * self.probability_of_keep)
 
 
@@ -472,7 +472,7 @@ def test_estimator_weights_by_the_logit_not_the_probability():
     """
     data = _bin_signal()
     model = _FFTBinModel(12)
-    kwargs = dict(domain="fft", num_batches=50, batch_size=8, num_cells=16, seed=0)
+    kwargs = dict(domain="fft", num_batches=50, masks_per_batch=8, num_cells=16, seed=0)
 
     shipped = FreqRISEExplainer(**kwargs).explain(model, _make_exp(data), "cpu", [1])
     softmaxed = _SoftmaxWeighted(**kwargs).explain(model, _make_exp(data), "cpu", [1])

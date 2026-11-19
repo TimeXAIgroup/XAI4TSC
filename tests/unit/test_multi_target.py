@@ -86,7 +86,7 @@ def test_all_path_freqrise_fft_shape():
     encoder = LabelEncoder().fit(np.array([0, 1]))
     exp = _get_explanation(
         explainer=FreqRISEExplainer(
-            domain="fft", num_cells=16, num_batches=2, batch_size=2
+            domain="fft", num_cells=16, num_batches=2, masks_per_batch=2
         ),
         model=_TinyNet(1, 32, 2).eval(),
         data=data,
@@ -114,7 +114,7 @@ def test_all_path_freqrise_stft_is_5d():
             transform=transform,
             num_cells=16,
             num_batches=2,
-            batch_size=2,
+            masks_per_batch=2,
         ),
         model=_TinyNet(1, 64, 2).eval(),
         data=data,

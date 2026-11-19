@@ -71,7 +71,7 @@ explanation_config:
         name: stft
         params: {n_fft: 64, win_length: 64, hop_length: 32}
       num_batches: 50               # small for a fast demo; raise for real runs
-      batch_size: 8
+      masks_per_batch: 8
       num_cells: 8                  # keep num_cells//2 < smallest STFT dim
       probability_of_keep: 0.5
       seed: 0

@@ -1002,7 +1002,7 @@ def test_freqrise_fft_needs_no_transform(ucr_dataset_path, tmp_path, monkeypatch
             "method": "FreqRISE",
             "domain": "fft",  # deliberately no `transform`
             "num_batches": 2,
-            "batch_size": 4,
+            "masks_per_batch": 4,
             "num_cells": 8,
             "seed": 0,
         }
@@ -1537,7 +1537,7 @@ def _multi_label_config(cache_path: Path, results_rel: str, target: str) -> dict
                     "method": "FreqRISE",
                     "domain": "fft",
                     "num_batches": 4,
-                    "batch_size": 4,
+                    "masks_per_batch": 4,
                     "num_cells": 8,
                 }
             ],

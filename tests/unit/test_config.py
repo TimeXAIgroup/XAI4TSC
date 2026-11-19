@@ -286,6 +286,43 @@ def test_config_sanity_check_bad_explainer_raises():
         config_sanity_check(cfg)
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        (
+            {"method": "Integrated_Gradients", "nsteps": 3},
+            "'nsteps' is not a known explainer entry key. Did you mean 'n_steps'?",
+        ),
+        # Renamed to masks_per_batch: run with the default, the mask count and
+        # with it every score would change.
+        (
+            {"method": "FreqRISE", "domain": "fft", "batch_size": 8},
+            "'batch_size' is not a known explainer entry key",
+        ),
+    ],
+    ids=["typo", "renamed"],
+)
+def test_an_unknown_explainer_parameter_stops_the_run(entry, message):
+    cfg = _valid_config()
+    cfg["explanation_config"]["explainers"] = [entry]
+    cfg = config_resolve(cfg, MASTER_CONFIG)
+    with pytest.raises(ValueError, match=re.escape(message)):
+        config_sanity_check(cfg)
+
+
+@pytest.mark.unit
+def test_a_misspelled_explainer_name_does_not_condemn_its_parameters():
+    cfg = _valid_config()
+    cfg["explanation_config"]["explainers"] = [
+        {"method": "Integrated_Gradient", "n_steps": 20}
+    ]
+    cfg = config_resolve(cfg, MASTER_CONFIG)
+    with pytest.raises(ValueError, match="integrated_gradients") as excinfo:
+        config_sanity_check(cfg)
+    assert "n_steps" not in str(excinfo.value)
+
+
 # ── external-component fallback ───────────────────────────────────────────────
 
 _EXT_SOURCE = """
@@ -849,11 +886,6 @@ def _entry_config(**sections):
         ),
         ("train_config", [{"model": "FCN", "bogus": 1}], "models[0] (FCN)"),
         (
-            "explanation_config",
-            [{"method": "Integrated_Gradients", "bogus": 1}],
-            "explainers[0] (Integrated_Gradients)",
-        ),
-        (
             "evaluation_config",
             [{"metric": "Complexity", "bogus": 1}],
             "metrics[0] (Complexity)",
@@ -868,18 +900,6 @@ def test_unknown_entry_key_warns_naming_its_location(section, entries, where, ca
 
     assert "'bogus'" in caplog.text
     assert where in caplog.text
-
-
-@pytest.mark.unit
-def test_typo_in_an_explainer_parameter_suggests_the_real_name(caplog):
-    cfg = _entry_config(
-        explanation_config=[{"method": "Integrated_Gradients", "nsteps": 3}]
-    )
-
-    with caplog.at_level("WARNING", logger=_CFG_LOGGER):
-        config_sanity_check(cfg)
-
-    assert "Did you mean 'n_steps'?" in caplog.text
 
 
 @pytest.mark.unit
@@ -1020,9 +1040,7 @@ def test_settings_and_entry_problems_share_one_report(caplog):
     user["bogus_top_level"] = 1
     user["xai4tsc_version"] = ">=0"
     user["general"]["bogus_general"] = 1
-    user["explanation_config"]["explainers"] = [
-        {"method": "Integrated_Gradients", "nsteps": 3}
-    ]
+    user["evaluation_config"]["metrics"] = [{"metric": "Complexity", "bogus_metric": 1}]
     resolved = config_resolve(user, MASTER_CONFIG, issues=issues)
     config_sanity_check(resolved, issues=issues)
 
@@ -1034,7 +1052,7 @@ def test_settings_and_entry_problems_share_one_report(caplog):
         issues.report()
 
     assert "0 error(s), 3 warning(s)" in caplog.text
-    for expected in ("bogus_top_level", "bogus_general", "nsteps"):
+    for expected in ("bogus_top_level", "bogus_general", "bogus_metric"):
         assert expected in caplog.text
 
 

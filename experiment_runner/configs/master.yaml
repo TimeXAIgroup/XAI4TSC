@@ -339,6 +339,8 @@ explanation_config:
                             # nested 'call_params' block: these are passed to explain() and
                             # recorded on the explanation, so the metrics that re-explain
                             # reproduce the same call. No built-in explainer reads one.
+                            # A top-level key the method does not take is a config error,
+                            # so a misspelled or renamed parameter never runs on its default.
     - method: Guided_Backpropagation
     - method: Deconvolution
     - method: Integrated_Gradients

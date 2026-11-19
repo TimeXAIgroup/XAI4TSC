@@ -922,11 +922,15 @@ def _validate_entry(
                 f"{_suggest(key, accepted)} Set general.allow_kwargs: true to pass "
                 "unchecked parameters through, or declare it as a named argument.",
             )
-        elif not catch_all_init:
+        elif not catch_all_init and (cls is not None or kind != "method"):
+            # On an explainer the key is almost always a misspelled or renamed
+            # method parameter: dropping it would run the default and move the
+            # scores, so it stops the run. Elsewhere it stays a warning. An
+            # unresolved explainer has no signature to judge by; its name error
+            # already stops the run.
+            report = issues.error if kind == "method" else issues.warn
             label = _ENTRY_LABEL[kind]
-            issues.warn(
-                where, f"'{key}' is not a known {label}.{_suggest(key, accepted)}"
-            )
+            report(where, f"'{key}' is not a known {label}.{_suggest(key, accepted)}")
 
     for block_key, func, label, owned, dropped in _param_blocks(
         kind, name if isinstance(name, str) else "", cls, entry

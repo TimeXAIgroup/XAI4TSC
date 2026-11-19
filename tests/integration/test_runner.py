@@ -1040,26 +1040,6 @@ def test_misspelled_metric_fails_before_training(
 
 
 @pytest.mark.integration
-def test_typo_in_an_explainer_parameter_warns_but_completes(
-    ucr_dataset_path, tmp_path, monkeypatch
-):
-    """R7: the value is ignored, so say so rather than silently use the default."""
-    monkeypatch.chdir(Path(__file__).parent.parent.parent)
-    cache_root = Path(os.environ.get("XAI4TSC_TEST_CACHE", "./tests/cache"))
-    results_rel = "tests/_runner_param_typo"
-
-    config = _resolve_config(cache_root, results_rel)
-    config["explanation_config"]["explainers"] = [
-        {"method": "Integrated_Gradients", "nsteps": 3}
-    ]
-    assert main(str(_write_config(config, tmp_path))) == 0
-
-    log = (_experiment_dir(results_rel) / "experiment.log").read_text()
-    assert "'nsteps' is not a known explainer entry key" in log
-    assert "Did you mean 'n_steps'?" in log
-
-
-@pytest.mark.integration
 def test_config_warnings_are_repeated_at_the_end(
     ucr_dataset_path, tmp_path, monkeypatch
 ):

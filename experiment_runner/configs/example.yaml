@@ -78,9 +78,6 @@ evaluation_config:
       abs: true
       disable_warnings: true
       return_aggregate: true
-    metric_call_params:
-      softmax: false        # the outputs are independent per-label probabilities
-                            # already; renormalising them would move every score
   metrics:
     - metric: "Complexity"          # cheap: counts non-zero attributions
     - metric: "Pixel-Flipping"      # faithfulness via progressive perturbation

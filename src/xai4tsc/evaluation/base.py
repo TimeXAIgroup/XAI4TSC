@@ -366,7 +366,10 @@ class QuantusEvaluator(EvaluatorBase):
             the metric's constructor instead of its ``__call__``.
         **call_params
             Further keyword arguments for the Quantus metric's ``__call__``,
-            filtered to its signature.
+            filtered to its signature. ``softmax`` defaults to whether
+            ``model.output_activation`` is ``"softmax"`` (``True`` for a module
+            without the attribute, as in :func:`~xai4tsc.models.base.predict_probs`);
+            a value given here wins.
 
         Returns
         -------
@@ -436,9 +439,17 @@ class QuantusEvaluator(EvaluatorBase):
 
         # The axis order is stated rather than left to Quantus, which infers it from
         # the shape and gets it wrong for an input with more channels than timesteps.
+        # Quantus' softmax default differs per metric; the model's own activation
+        # decides instead, so independent sigmoid outputs are never renormalised.
+        softmax = getattr(model, "output_activation", "softmax") == "softmax"
         filtered_call = (
             dict_to_args(
-                {"channel_first": channel_first, **extra_call, **call_params},
+                {
+                    "channel_first": channel_first,
+                    "softmax": softmax,
+                    **extra_call,
+                    **call_params,
+                },
                 metric.__call__,
             )
             or {}

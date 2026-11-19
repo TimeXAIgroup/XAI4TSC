@@ -64,8 +64,6 @@ evaluation_config:
       disable_warnings: true
       display_progressbar: false
       return_aggregate: true
-    metric_call_params:
-      softmax: false
   metrics:
     - metric: "Complexity"
 

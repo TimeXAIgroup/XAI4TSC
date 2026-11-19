@@ -98,8 +98,6 @@ evaluation_config:
     metric_class_params:
       disable_warnings: true
       return_aggregate: true
-    metric_call_params:
-      softmax: false        # independent per-label outputs, already probabilities
   metrics:
     - metric: "Frequency Perturbation"        # needs a FREQUENCY explainer
       metric_class_params:

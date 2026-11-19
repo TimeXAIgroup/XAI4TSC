@@ -62,8 +62,6 @@ evaluation_config:
       abs: true
       disable_warnings: true
       return_aggregate: true
-    metric_call_params:
-      softmax: true
   metrics:
     - metric: "Complexity"           # cheapest metric (no perturbation loop)
 

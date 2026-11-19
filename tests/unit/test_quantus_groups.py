@@ -316,3 +316,33 @@ def test_a_user_supplied_channel_first_wins(_recording_metric):
         _TinyNet(1, 8, 2).eval(), exp, data, labels, channel_first=False
     )
     assert _recording_metric.calls[-1]["channel_first"] is False
+
+
+# ── softmax (follows the model's output activation) ───────────────────────────
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("activation", "call_params", "expected"),
+    [
+        ("softmax", {}, True),
+        ("sigmoid", {}, False),
+        ("sigmoid", {"softmax": True}, True),
+        ("softmax", {"softmax": False}, False),
+    ],
+    ids=["softmax-model", "sigmoid-model", "user-true-wins", "user-false-wins"],
+)
+def test_softmax_follows_the_model_unless_given(
+    _recording_metric, activation, call_params, expected
+):
+    # Quantus' own default differs per metric; a softmax over independent sigmoid
+    # outputs would couple the labels and move every score that reads one.
+    data = np.zeros((2, 1, 8), dtype=np.float32)
+    labels = np.array([0, 1], dtype=np.int64)
+    model = _TinyNet(1, 8, 2).eval()
+    model.output_activation = activation
+    exp = _explanation("integrated_gradients", {}, data, labels, model)
+
+    QuantusEvaluator(_RecordingMetric).evaluate(model, exp, data, labels, **call_params)
+
+    assert _recording_metric.calls[-1]["softmax"] is expected

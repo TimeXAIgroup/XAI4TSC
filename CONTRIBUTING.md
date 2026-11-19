@@ -165,9 +165,8 @@ outside the package through `class_name` + `class_path` on its entry, behind
 
 ### A new metric
 
-- Either subclass a Quantus metric directly (pass the class to
-  `QuantusEvaluator`, e.g. `QuantusEvaluator(MyQuantusMetric)`) or subclass
-  `EvaluatorBase` (`src/xai4tsc/evaluation/base.py`) for a custom evaluator.
+- Subclass `EvaluatorBase` (`src/xai4tsc/evaluation/base.py`).
+  `QuantusEvaluator` adapts Quantus' own metric classes only.
   `evaluate()` takes the evaluator instance.
 - The catalog key is the **human-readable capitalized display name**
 	(e.g. `"AUC"`,  `"Time-Frequency AUC"`).

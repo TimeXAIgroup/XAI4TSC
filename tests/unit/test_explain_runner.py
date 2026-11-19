@@ -219,7 +219,7 @@ def test_all_branch_passes_every_index(tmp_path, monkeypatch):
     ],
     ids=["index", "random", "all"],
 )
-def test_every_branch_passes_the_batchsize(tmp_path, monkeypatch, samples):
+def test_every_branch_passes_the_batch_size(tmp_path, monkeypatch, samples):
     calls = _patch_recorder(monkeypatch, _make_explanation(_OkEncoder()))
     cfg = _explainer_config(samples["type"])
     cfg["samples"] = samples
@@ -231,10 +231,10 @@ def test_every_branch_passes_the_batchsize(tmp_path, monkeypatch, samples):
         encoder=_OkEncoder(),
         config={"results_rel_path": tmp_path},
         explainer_config=cfg,
-        batchsize=16,
+        batch_size=16,
     )
 
-    assert calls["batchsize"] == 16
+    assert calls["batch_size"] == 16
 
 
 # ── artifact saving ─────────────────────────────────────────────────────────────

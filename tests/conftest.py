@@ -99,7 +99,7 @@ def trained_model(split_dataset, tmp_path_factory):
     model.train_model(
         (train_data, train_labels),
         epochs=2,
-        batchsize=8,
+        batch_size=8,
         learn_rate=0.001,
         patience=2,
         save_best=True,

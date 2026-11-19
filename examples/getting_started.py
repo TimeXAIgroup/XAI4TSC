@@ -55,7 +55,7 @@ def main(out_dir: str, cache_dir: str | None = None) -> dict:
     model.train_model(
         (train_data, train_labels),
         epochs=50,
-        batchsize=32,
+        batch_size=32,
         learn_rate=0.001,
         patience=10,
         val=(val_data, val_labels),
@@ -64,7 +64,7 @@ def main(out_dir: str, cache_dir: str | None = None) -> dict:
     # Evaluate on test data. Passing the class names labels the plots and the
     # per-class results file by class rather than by index.
     results = model.evaluate_model(
-        (test_data, test_labels), batchsize=32, class_names=class_names(encoder)
+        (test_data, test_labels), batch_size=32, class_names=class_names(encoder)
     )
 
     # Generate explanations, available explainers are listed in xai4tsc.xai.EXPLAINERS

@@ -44,7 +44,7 @@ train_config:
   default_settings:
     hyperparams:
       epochs: 15
-      batchsize: 32
+      batch_size: 32
       loss_func: "bcewithlogits"   # per-output targets: one independent
                                   # decision per frequency, not one of K
       optimizer: "adam"

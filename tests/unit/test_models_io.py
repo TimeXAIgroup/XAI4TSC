@@ -773,7 +773,7 @@ def test_load_model_rejects_a_legacy_directory_level_config(tmp_path):
 
 _TRAIN_HP = {
     "epochs": 2,
-    "batchsize": 8,
+    "batch_size": 8,
     "learn_rate": 1e-3,
     "patience": 5,
     "save_best": True,
@@ -981,7 +981,7 @@ def test_writing_without_a_destination_raises(method):
     data, labels = _tiny_batch()
 
     # evaluate_model takes only the batch size; the rest describes training.
-    kwargs = _TRAIN_HP if method == "train_model" else {"batchsize": 8}
+    kwargs = _TRAIN_HP if method == "train_model" else {"batch_size": 8}
     with pytest.raises(ValueError, match="No save_path set"):
         getattr(model, method)((data, labels), **kwargs)
 
@@ -994,7 +994,7 @@ def test_directly_built_model_writes_files_named_after_its_class(tmp_path):
     data, labels = _tiny_batch()
 
     model.train_model((data, labels), **_TRAIN_HP, save_path=tmp_path)
-    model.evaluate_model((data, labels), batchsize=8)
+    model.evaluate_model((data, labels), batch_size=8)
 
     written = sorted(f.name for f in tmp_path.iterdir())
     assert not [f for f in written if f.startswith("None")], written
@@ -1054,7 +1054,7 @@ def test_predict_batches_and_keeps_the_result():
     sizes = []
     model.register_forward_pre_hook(lambda _m, args: sizes.append(len(args[0])))
 
-    classes, probs = model.predict(data, batchsize=4)
+    classes, probs = model.predict(data, batch_size=4)
 
     assert sizes == [4, 4, 2]
     one_classes, one_probs = model.predict(data)
@@ -1125,10 +1125,10 @@ def test_summary_reports_pos_neg_only_for_a_binary_model(tmp_path):
     data = np.random.default_rng(0).standard_normal((12, 1, 32)).astype("float32")
 
     binary = FCN(in_channels=1, num_classes=2).evaluate_model(
-        (data, np.array([0, 1] * 6)), batchsize=4, save_path=tmp_path / "binary"
+        (data, np.array([0, 1] * 6)), batch_size=4, save_path=tmp_path / "binary"
     )
     multi = FCN(in_channels=1, num_classes=3).evaluate_model(
-        (data, np.array([0, 1, 2] * 4)), batchsize=4, save_path=tmp_path / "multi"
+        (data, np.array([0, 1, 2] * 4)), batch_size=4, save_path=tmp_path / "multi"
     )
 
     assert {"pos", "neg"} <= set(binary)
@@ -1149,7 +1149,7 @@ def test_per_class_results_are_written_for_every_problem(tmp_path):
     labels = np.array([0, 1, 2] * 4)
 
     FCN(in_channels=1, num_classes=3).evaluate_model(
-        (data, labels), batchsize=4, save_path=tmp_path, class_names=["a", "b", "c"]
+        (data, labels), batch_size=4, save_path=tmp_path, class_names=["a", "b", "c"]
     )
 
     csv = next(tmp_path.glob("*_test_per_class.csv"))
@@ -1171,7 +1171,7 @@ def test_the_per_class_table_reports_each_class_its_own_accuracy(tmp_path):
     labels = np.array([0, 1, 2] * 4)
 
     FCN(in_channels=1, num_classes=3).evaluate_model(
-        (data, labels), batchsize=4, save_path=tmp_path
+        (data, labels), batch_size=4, save_path=tmp_path
     )
 
     csv = next(tmp_path.glob("*_test_per_class.csv"))
@@ -1192,11 +1192,11 @@ def test_both_formulations_report_the_same_per_class_columns(tmp_path):
     data = np.random.default_rng(2).standard_normal((12, 1, 32)).astype("float32")
 
     FCN(in_channels=1, num_classes=3).evaluate_model(
-        (data, np.array([0, 1, 2] * 4)), batchsize=4, save_path=tmp_path / "single"
+        (data, np.array([0, 1, 2] * 4)), batch_size=4, save_path=tmp_path / "single"
     )
     FCN(in_channels=1, num_classes=3, output_activation="sigmoid").evaluate_model(
         (data, np.array([[1, 0, 1], [0, 1, 1], [1, 1, 0], [0, 0, 0]] * 3)),
-        batchsize=4,
+        batch_size=4,
         save_path=tmp_path / "multi",
     )
 
@@ -1214,7 +1214,7 @@ def test_class_names_of_the_wrong_length_are_reported_and_ignored(tmp_path, capl
     with caplog.at_level("WARNING", logger="xai4tsc.models.base"):
         FCN(in_channels=1, num_classes=2).evaluate_model(
             (data, np.array([0, 1] * 4)),
-            batchsize=4,
+            batch_size=4,
             save_path=tmp_path,
             class_names=["only", "three", "names"],
         )
@@ -1372,12 +1372,12 @@ def test_evaluating_elsewhere_does_not_move_the_models_home(tmp_path):
     # symlink (macOS /var -> /private/var).
     assert model.save_path == home.resolve(), "training establishes the home"
 
-    model.evaluate_model((data, labels), batchsize=8, save_path=other)
+    model.evaluate_model((data, labels), batch_size=8, save_path=other)
 
     assert model.save_path == home.resolve()
     assert list(other.glob("*_test_results.csv")), "it wrote where it was told"
     # ...and with no argument at all, back to the home training established.
-    model.evaluate_model((data, labels), batchsize=8)
+    model.evaluate_model((data, labels), batch_size=8)
     assert list(home.glob("*_test_results.csv"))
 
 
@@ -1390,7 +1390,7 @@ def test_a_class_absent_from_the_test_split_scores_partially(tmp_path):
     labels = np.array([0, 1, 2] * 5)  # class 3 never appears
 
     results = FCN(in_channels=1, num_classes=4).evaluate_model(
-        (data, labels), batchsize=5, save_path=tmp_path
+        (data, labels), batch_size=5, save_path=tmp_path
     )
 
     assert "partial, 3/4 classes" in results["auc"]
@@ -1412,7 +1412,7 @@ def test_the_multiclass_auc_is_sklearns_ovr_macro(tmp_path):
     labels = np.array([0, 1, 2] * 6)
     model = FCN(in_channels=1, num_classes=3)
 
-    results = model.evaluate_model((data, labels), batchsize=6, save_path=tmp_path)
+    results = model.evaluate_model((data, labels), batch_size=6, save_path=tmp_path)
 
     expected = roc_auc_score(
         labels,
@@ -1432,7 +1432,7 @@ def test_the_binary_summary_matches_sklearn(tmp_path):
     labels = np.array([0, 1] * 10)
     model = FCN(in_channels=1, num_classes=2)
 
-    results = model.evaluate_model((data, labels), batchsize=20, save_path=tmp_path)
+    results = model.evaluate_model((data, labels), batch_size=20, save_path=tmp_path)
 
     prob = predict_probs(model, data)[:, 1]
     tn, fp, fn, tp = confusion_matrix(labels, prob >= 0.5).ravel()
@@ -1456,7 +1456,7 @@ def test_a_single_class_test_split_completes_without_a_roc(tmp_path, num_classes
     labels = np.zeros(6, dtype=np.int64)
 
     results = FCN(in_channels=1, num_classes=num_classes).evaluate_model(
-        (data, labels), batchsize=3, save_path=tmp_path
+        (data, labels), batch_size=3, save_path=tmp_path
     )
 
     assert results["auc"] == "nan"
@@ -1480,10 +1480,10 @@ def test_a_degenerate_split_keeps_the_columns_of_its_problem_type(
     labels = np.arange(12) % num_classes
 
     healthy = model.evaluate_model(
-        (data, labels), batchsize=4, save_path=tmp_path / "healthy"
+        (data, labels), batch_size=4, save_path=tmp_path / "healthy"
     )
     degenerate = model.evaluate_model(
-        (data, np.zeros(12, dtype=np.int64)), batchsize=4, save_path=tmp_path / "one"
+        (data, np.zeros(12, dtype=np.int64)), batch_size=4, save_path=tmp_path / "one"
     )
 
     assert list(degenerate) == list(healthy)
@@ -1605,7 +1605,7 @@ def test_a_two_label_problem_does_not_take_the_binary_path(tmp_path):
     rows = np.array([[1, 1], [0, 0], [1, 0], [0, 1]] * 3)
 
     results = _multi_label_model(2).evaluate_model(
-        (data, rows), batchsize=4, save_path=tmp_path
+        (data, rows), batch_size=4, save_path=tmp_path
     )
 
     assert not {"pos", "neg"} & set(results), "took the binary branch"
@@ -1621,7 +1621,7 @@ def test_the_summary_never_calls_anything_just_accuracy(tmp_path):
     rows = np.array([[1, 0, 1], [0, 1, 0]] * 5)
 
     results = _multi_label_model().evaluate_model(
-        (data, rows), batchsize=5, save_path=tmp_path
+        (data, rows), batch_size=5, save_path=tmp_path
     )
 
     assert "accuracy" not in results
@@ -1651,7 +1651,7 @@ def test_subset_and_bit_accuracy_are_what_they_claim(tmp_path):
     rows = np.array([[1, 1, 0]] * 6)
     data = np.zeros((6, 1, 32), dtype=np.float32)
 
-    results = model.evaluate_model((data, rows), batchsize=3, save_path=tmp_path)
+    results = model.evaluate_model((data, rows), batch_size=3, save_path=tmp_path)
 
     assert results["subset_accuracy"] == f"{0:.4f}"
     assert results["bit_accuracy"] == f"{2 / 3:.4f}"
@@ -1665,7 +1665,7 @@ def test_the_per_output_csv_has_one_row_per_output_with_its_own_counts(tmp_path)
 
     _multi_label_model().evaluate_model(
         (data, rows),
-        batchsize=4,
+        batch_size=4,
         save_path=tmp_path,
         class_names=["7Hz", "19Hz", "37Hz"],
     )
@@ -1691,7 +1691,7 @@ def test_one_confusion_matrix_per_output_named_after_its_class(tmp_path):
 
     _multi_label_model().evaluate_model(
         (data, rows),
-        batchsize=4,
+        batch_size=4,
         save_path=tmp_path,
         class_names=["7Hz", "19Hz", "37Hz"],
     )
@@ -1711,7 +1711,7 @@ def test_a_class_name_is_made_safe_for_the_filesystem(tmp_path):
     rows = np.array([[1, 0], [0, 1]] * 3)
 
     _multi_label_model(2).evaluate_model(
-        (data, rows), batchsize=3, save_path=tmp_path, class_names=["a/b", "7 Hz"]
+        (data, rows), batch_size=3, save_path=tmp_path, class_names=["a/b", "7 Hz"]
     )
 
     written = sorted(p.name for p in tmp_path.glob("*_confusion_matrix_*.png"))
@@ -1728,7 +1728,7 @@ def test_two_names_that_slug_alike_do_not_overwrite_each_other(tmp_path):
     rows = np.array([[1, 0], [0, 1]] * 3)
 
     _multi_label_model(2).evaluate_model(
-        (data, rows), batchsize=3, save_path=tmp_path, class_names=["7 Hz", "7/Hz"]
+        (data, rows), batch_size=3, save_path=tmp_path, class_names=["7 Hz", "7/Hz"]
     )
 
     assert len(list(tmp_path.glob("*_confusion_matrix_*.png"))) == 2
@@ -1744,7 +1744,7 @@ def test_the_counts_come_from_sklearn_and_match_the_matrices(tmp_path):
     rows = np.array([[1, 0, 1], [0, 1, 1], [1, 1, 0], [0, 0, 0]] * 5)
 
     model = _multi_label_model()
-    model.evaluate_model((data, rows), batchsize=5, save_path=tmp_path)
+    model.evaluate_model((data, rows), batch_size=5, save_path=tmp_path)
 
     probs = predict_probs(model.eval(), data)
     expected = multilabel_confusion_matrix(rows, (probs >= 0.5).astype(int))
@@ -1772,7 +1772,7 @@ def test_an_output_with_one_class_present_keeps_a_nan_auc(tmp_path):
     rows = np.array([[1, 0, 0], [0, 1, 0]] * 6)
 
     results = _multi_label_model().evaluate_model(
-        (data, rows), batchsize=4, save_path=tmp_path
+        (data, rows), batch_size=4, save_path=tmp_path
     )
 
     assert results["auc"] != "nan"

@@ -436,7 +436,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                     # trained it or not.
                     summary = model_wrapper.evaluate_model(
                         (test_data, test_labels),
-                        batchsize=model_config["hyperparams"]["batchsize"],
+                        batch_size=model_config["hyperparams"]["batch_size"],
                         save_path=model_path,
                         class_names=class_names(encoder),
                     )
@@ -506,7 +506,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                 metadata=test_metadata,
                                 explanation_dir=explanation_dir,
                                 data_domain=ds.data_domain,
-                                batchsize=model_config["hyperparams"]["batchsize"],
+                                batch_size=model_config["hyperparams"]["batch_size"],
                             )
 
                             logger.info(

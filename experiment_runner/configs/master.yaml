@@ -195,7 +195,9 @@ train_config:
     hyperparams:            # each key is a keyword argument of train_model; the values
                             # mirror its defaults and a test keeps the two in step
       epochs: 20            # epochs to run in this call (a resumed run continues the count)
-      batchsize: 8          # batchsize for model training
+      batch_size: 8         # samples per batch in training, and per forward pass when the
+                            #   model is evaluated on the test set and when it predicts
+                            #   during explanation
       loss_func: "crossentropy"   # which torch loss to train with: "crossentropy" (default),
                             #   "bcewithlogits", "nll", or a dotted path to any loss class,
                             #   e.g. "torch.nn.MultiMarginLoss". Matched case-insensitively.

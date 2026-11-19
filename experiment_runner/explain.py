@@ -206,7 +206,7 @@ def _generate_explanation(
     explanation_dir: Path | None = None,
     data_domain: str | Domain = "time",
     seed: int | None = None,
-    batchsize: int | None = None,
+    batch_size: int | None = None,
 ) -> Explanation:
     """
     Runner wrapper: unpacks config dicts and delegates to generate_explanation().
@@ -256,9 +256,9 @@ def _generate_explanation(
         its wrapped base's) when the config did not state one. The explainer
         built with it is stored on ``Explanation.explainer``, which the
         re-explaining metrics copy.
-    batchsize : int, optional
+    batch_size : int, optional
         Samples per forward pass when the model is queried for its predictions;
-        the model entry's ``hyperparams.batchsize``.
+        the model entry's ``hyperparams.batch_size``.
 
     Returns
     -------
@@ -327,7 +327,7 @@ def _generate_explanation(
         visualization_type=visualization_type,
         data_domain=data_domain,
         threshold=explainer_config["threshold"],
-        batchsize=batchsize,
+        batch_size=batch_size,
         **selection,
     )
     # Attach per-sample ground-truth metadata for the explained samples (aligned

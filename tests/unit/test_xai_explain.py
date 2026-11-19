@@ -507,18 +507,18 @@ def test_predicted_targets_are_queried_in_batches(monkeypatch, per_output):
     seen = []
     real = xai_explain.predict_probs
 
-    def spy(model, data, batchsize=None):
-        seen.append(batchsize)
-        return real(model, data, batchsize)
+    def spy(model, data, batch_size=None):
+        seen.append(batch_size)
+        return real(model, data, batch_size)
 
-    def run(batchsize):
+    def run(batch_size):
         return generate_explanation(
             _ZeroExplainer(),
             model,
             data,
             labels,
             indices=list(range(10)),
-            batchsize=batchsize,
+            batch_size=batch_size,
         )
 
     one_pass = run(None)

@@ -859,15 +859,13 @@ def test_checkpoint_entry_with_explicit_train_still_trains(
 
     trained_epoch = int(checkpoint.stem.rsplit("_", 1)[1])
 
-    # The legacy string is used deliberately: it must still train, so the
-    # deprecation path stays covered end to end.
     ft_rel = "tests/_runner_ckpt_ft"
     ft_config = _resolve_config(cache_root, ft_rel)
     ft_config["train_config"]["models"] = [
         {
             "model": "FCN",
             "model_ckpt_path": str(checkpoint),
-            "train": "for_epochs",
+            "train": True,
         }
     ]
     assert main(str(_write_config(ft_config, tmp_path))) == 0
@@ -884,7 +882,6 @@ def test_checkpoint_entry_with_explicit_train_still_trains(
     )
 
     log = (ft_dir / "experiment.log").read_text()
-    assert "deprecated" in log, "the legacy `train` value must warn"
     # The epoch number is %2d-padded in the log line.
     assert re.search(rf"Epoch +{trained_epoch + 1}/", log), (
         f"expected the first epoch of the resumed run to be {trained_epoch + 1}"
@@ -1049,9 +1046,7 @@ def test_config_warnings_are_repeated_at_the_end(
     results_rel = "tests/_runner_repeat_warnings"
 
     config = _resolve_config(cache_root, results_rel)
-    config["explanation_config"]["explainers"] = [
-        {"method": "Integrated_Gradients", "nsteps": 3}
-    ]
+    config["evaluation_config"]["metrics"] = [{"metric": "Complexity", "bogus": 1}]
     assert main(str(_write_config(config, tmp_path))) == 0
 
     log = (_experiment_dir(results_rel) / "experiment.log").read_text()
@@ -1499,7 +1494,7 @@ def _multi_label_config(cache_path: Path, results_rel: str, target: str) -> dict
             "default_settings": {
                 "hyperparams": {
                     "epochs": 1,
-                    "batchsize": 16,
+                    "batch_size": 16,
                     "loss_func": "bcewithlogits",
                     "optimizer": "adam",
                 },

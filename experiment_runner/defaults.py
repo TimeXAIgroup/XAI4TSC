@@ -45,7 +45,7 @@ _PACKAGE_BACKED: dict[tuple[str, str], tuple[Callable, str]] = {
     ),
     ("data_config", "layout"): (LocalDataset.__init__, "layout"),
     ("train_config", "hyperparams.epochs"): (ModelBase.train_model, "epochs"),
-    ("train_config", "hyperparams.batchsize"): (ModelBase.train_model, "batchsize"),
+    ("train_config", "hyperparams.batch_size"): (ModelBase.train_model, "batch_size"),
     ("train_config", "hyperparams.learn_rate"): (ModelBase.train_model, "learn_rate"),
     ("train_config", "hyperparams.patience"): (ModelBase.train_model, "patience"),
     ("train_config", "hyperparams.min_delta"): (ModelBase.train_model, "min_delta"),

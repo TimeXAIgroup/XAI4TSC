@@ -64,7 +64,7 @@ def _target_tensor(labels: np.ndarray) -> torch.Tensor:
 
 def _loader(
     tensors: tuple[torch.Tensor, ...],
-    batchsize: int,
+    batch_size: int,
     device: torch.device,
     rng: np.random.Generator | None = None,
 ) -> DataLoader:
@@ -85,7 +85,7 @@ def _loader(
     ----------
     tensors : tuple of torch.Tensor
         Tensors of equal length, all on the same device.
-    batchsize : int
+    batch_size : int
         Samples per batch; the last batch holds the remainder.
     device : torch.device
         Where the batches are used.
@@ -100,12 +100,12 @@ def _loader(
     """
     n = len(tensors[0])
     if rng is None:
-        sampler = [slice(i, min(i + batchsize, n)) for i in range(0, n, batchsize)]
+        sampler = [slice(i, min(i + batch_size, n)) for i in range(0, n, batch_size)]
     else:
         # A new permutation each time the loader is iterated, i.e. each epoch.
         order = torch.Generator().manual_seed(int(rng.integers(2**63)))
         sampler = BatchSampler(
-            RandomSampler(range(n), generator=order), batchsize, False
+            RandomSampler(range(n), generator=order), batch_size, False
         )
     return DataLoader(
         TensorDataset(*tensors),
@@ -255,7 +255,7 @@ _OUTPUT_ACTIVATION_HINT = (
 def predict_probs(
     model: nn.Module,
     data: np.ndarray | torch.Tensor,
-    batchsize: int | None = None,
+    batch_size: int | None = None,
 ) -> np.ndarray:
     """
     Return class probabilities for *data* from any :class:`~torch.nn.Module`.
@@ -279,7 +279,7 @@ def predict_probs(
         Model to run. Must return logits of shape ``(n_samples, n_outputs)``.
     data : np.ndarray or torch.Tensor
         Input samples, shape ``(n_samples, n_channels, n_timesteps)``.
-    batchsize : int, optional
+    batch_size : int, optional
         Samples per forward pass. ``None`` (default) runs all of *data* at once,
         which needs memory for the whole array's activations on the model's
         device; a batch size bounds that, and the probabilities stay on the
@@ -305,8 +305,8 @@ def predict_probs(
     )
     batches = (
         [(tensor,)]
-        if batchsize is None or len(tensor) == 0
-        else _loader((tensor,), batchsize, device)
+        if batch_size is None or len(tensor) == 0
+        else _loader((tensor,), batch_size, device)
     )
     probs = []
     with torch.no_grad():
@@ -670,7 +670,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         self,
         data: np.ndarray,
         labels: np.ndarray | None = None,
-        batchsize: int | None = None,
+        batch_size: int | None = None,
     ) -> tuple:
         """
         Run inference on a numpy array.
@@ -683,7 +683,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             Ground-truth class indices for accuracy logging. 2-D (multi-hot)
             labels are not logged: one argmax per sample has no accuracy
             against several true classes.
-        batchsize : int, optional
+        batch_size : int, optional
             Samples per forward pass, see
             :func:`~xai4tsc.models.base.predict_probs`. ``None`` runs all of
             *data* at once.
@@ -696,7 +696,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         self.eval()
         # Models emit raw logits; predict_probs softmaxes them so the returned array
         # is a true probability distribution (argmax is unchanged by softmax).
-        out_probs = predict_probs(self, data, batchsize)
+        out_probs = predict_probs(self, data, batch_size)
         out_classes = np.argmax(out_probs, axis=1)
         if labels is not None and np.ndim(labels) == 1:
             accuracy = sum(out_classes == labels) / len(labels)
@@ -710,7 +710,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         train: Batches,
         val: Batches | None = None,
         epochs: int = 20,
-        batchsize: int = 8,
+        batch_size: int = 8,
         learn_rate: float = 1e-3,
         patience: int = 3,
         min_delta: float = 5e-3,
@@ -739,7 +739,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             ``(n_samples, n_channels, n_timesteps)``, labels as 1-D class indices
             or a 2-D multi-hot array - or as a
             :class:`~torch.utils.data.DataLoader` yielding ``(x, y)`` batches.
-            A tuple is batched by *batchsize*, in the order *shuffle* sets, and
+            A tuple is batched by *batch_size*, in the order *shuffle* sets, and
             placed by *data_on_device*. A loader is used as it is, so its own
             batch size, sampler, workers and pinning apply; its targets must
             already have the loss's dtype (``int64`` class indices, ``float32``
@@ -752,7 +752,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         epochs : int
             Number of epochs to run in this call, 20 by default.  A run resuming
             from a checkpoint continues its epoch count.
-        batchsize : int
+        batch_size : int
             Samples per batch of tuple input, 8 by default.
         learn_rate : float
             Optimizer learning rate, ``1e-3`` by default.
@@ -819,7 +819,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             :data:`~xai4tsc.DEFAULT_SEED`, so two calls train on the same
             orders. Nothing is drawn from the global torch stream.
 
-        *batchsize*, *data_on_device*, *device_memory_fraction*, *shuffle* and
+        *batch_size*, *data_on_device*, *device_memory_fraction*, *shuffle* and
         *prng* shape tuple input only; when every input is a loader, one set
         away from its default warns that it has no effect.
 
@@ -839,7 +839,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         if not any(isinstance(b, tuple) for b in (train, val)):
             _warn_unused_options(
                 ModelBase.train_model,
-                batchsize=batchsize,
+                batch_size=batch_size,
                 data_on_device=data_on_device,
                 device_memory_fraction=device_memory_fraction,
                 shuffle=shuffle,
@@ -870,7 +870,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         train_loader, val_loader = (
             b
             if b is None or isinstance(b, DataLoader)
-            else _loader(b, batchsize, device, rng)
+            else _loader(b, batch_size, device, rng)
             for b, rng in ((train_data, order), (val_data, None))
         )
 
@@ -1374,7 +1374,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
     def evaluate_model(
         self,
         test: Batches,
-        batchsize: int = 8,
+        batch_size: int = 8,
         threshold: float = 0.5,
         save_path: Path | str | None = None,
         class_names: Sequence[str] | None = None,
@@ -1413,7 +1413,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             indices or a 2-D multi-hot array with one column per model output -
             or as a :class:`~torch.utils.data.DataLoader` yielding ``(x, y)``
             batches in that form.
-        batchsize : int
+        batch_size : int
             Samples per batch of tuple input, 8 by default. With a loader, a
             value away from the default warns that it has no effect.
         threshold : float
@@ -1441,7 +1441,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
 
         # The labels are only compared on the CPU, so they never visit the device.
         if isinstance(test, DataLoader):
-            _warn_unused_options(ModelBase.evaluate_model, batchsize=batchsize)
+            _warn_unused_options(ModelBase.evaluate_model, batch_size=batch_size)
             probs, labels = [], []
             for x_batch, y_batch in test:
                 probs.append(predict_probs(self, x_batch))
@@ -1453,7 +1453,7 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         else:
             data, labels = test
             y_true = np.asarray(labels).astype(np.int64)
-            y_probs = predict_probs(self, data, batchsize).astype(np.float32)
+            y_probs = predict_probs(self, data, batch_size).astype(np.float32)
 
         if len(y_true) == 0:
             raise ValueError("evaluate_model got a test set with no samples.")

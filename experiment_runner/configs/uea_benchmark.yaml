@@ -46,7 +46,7 @@ train_config:
     train: true
     hyperparams:
       epochs: 10
-      batchsize: 8
+      batch_size: 8
       loss_func: "CrossEntropy"
       optimizer: "adam"
       learn_rate: 0.001

@@ -1672,3 +1672,21 @@ def test_a_catch_all_constructor_receives_only_configured_parameters():
         EXPLAINERS.pop("kwargsinit", None)
 
     assert instance.seen == {"my_option": 7}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("place", ["default_settings", "entry"])
+def test_the_old_batchsize_spelling_points_to_batch_size(place):
+    cfg = _valid_config()
+    if place == "default_settings":
+        cfg["train_config"]["default_settings"] = {"hyperparams": {"batchsize": 4}}
+    else:
+        cfg["train_config"]["models"][0]["hyperparams"] = {"batchsize": 4}
+    issues = ConfigIssues()
+    resolved = config_resolve(cfg, MASTER_CONFIG, issues=issues)
+    config_sanity_check(resolved, issues=issues)
+
+    # On an entry it is an error; in default_settings it is dropped with a warning,
+    # like every unknown setting.
+    reported = issues.errors if place == "entry" else issues.warnings
+    assert any("Did you mean 'batch_size'?" in message for message in reported)

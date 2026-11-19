@@ -287,8 +287,8 @@ def test_derived_default_does_not_overwrite_a_stated_nested_key():
         "hyperparams"
     ]
     assert hyperparams["epochs"] == 3
-    assert hyperparams["batchsize"] == package_default(
-        "train_config", "hyperparams.batchsize"
+    assert hyperparams["batch_size"] == package_default(
+        "train_config", "hyperparams.batch_size"
     )
 
 

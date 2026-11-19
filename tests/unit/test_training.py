@@ -22,7 +22,7 @@ _TINY_FCN = {
     "filters": [4, 8, 4],
     "kernel_sizes": [7, 5, 3],
 }
-_HP = {"epochs": 2, "batchsize": 8, "patience": 5, "save_best": False}
+_HP = {"epochs": 2, "batch_size": 8, "patience": 5, "save_best": False}
 
 
 def _batch(n_classes=2, multi_label=False):
@@ -65,7 +65,7 @@ def test_early_stopping_does_not_depend_on_save_best(tmp_path, caplog, save_best
         _model(tmp_path).train_model(
             (data, labels),
             epochs=12,
-            batchsize=8,
+            batch_size=8,
             patience=3,
             learn_rate=0.0,
             save_best=save_best,
@@ -84,7 +84,7 @@ def test_min_delta_decides_what_counts_as_an_improvement(tmp_path, caplog):
         _model(tmp_path).train_model(
             (data, labels),
             epochs=12,
-            batchsize=8,
+            batch_size=8,
             patience=3,
             learn_rate=0.0,
             shuffle=False,
@@ -102,7 +102,7 @@ def test_a_negative_min_delta_still_stops_early(tmp_path, caplog):
         _model(tmp_path).train_model(
             (data, labels),
             epochs=12,
-            batchsize=8,
+            batch_size=8,
             patience=3,
             learn_rate=0.0,
             shuffle=False,
@@ -252,7 +252,7 @@ def test_batched_predict_probs_matches_one_pass(tmp_path):
     data = np.random.default_rng(0).standard_normal((10, 1, 32)).astype("float32")
     model = _model(tmp_path).eval()
     np.testing.assert_allclose(
-        predict_probs(model, data, batchsize=4), predict_probs(model, data), rtol=1e-6
+        predict_probs(model, data, batch_size=4), predict_probs(model, data), rtol=1e-6
     )
 
 
@@ -261,11 +261,11 @@ def test_batched_predict_probs_takes_reversed_views_and_empty_data(tmp_path):
     data = np.random.default_rng(0).standard_normal((10, 1, 32)).astype("float32")
     model = _model(tmp_path).eval()
     np.testing.assert_allclose(
-        predict_probs(model, data[:, :, ::-1], batchsize=4),
+        predict_probs(model, data[:, :, ::-1], batch_size=4),
         predict_probs(model, data[:, :, ::-1].copy()),
         rtol=1e-6,
     )
-    assert predict_probs(model, data[:0], batchsize=4).shape == (0, 2)
+    assert predict_probs(model, data[:0], batch_size=4).shape == (0, 2)
 
 
 @pytest.mark.unit
@@ -293,7 +293,7 @@ def _trained_state(tmp_path, device, data_on_device):
         val=(data, labels),
         data_on_device=data_on_device,
         # 16 samples in batches of 3: the last batch is short.
-        **{**_HP, "batchsize": 3},
+        **{**_HP, "batch_size": 3},
     )
     return {k: v.cpu() for k, v in model.state_dict().items()}
 
@@ -434,9 +434,9 @@ def test_an_optimizer_instance_is_used_and_reports_that_learn_rate_is_ignored(
 # ── a DataLoader in place of (data, labels) ──────────────────────────────────
 
 
-def _as_loader(data, labels, batchsize=8):
+def _as_loader(data, labels, batch_size=8):
     tensors = (torch.from_numpy(data), _target_tensor(labels))
-    return DataLoader(TensorDataset(*tensors), batch_size=batchsize)
+    return DataLoader(TensorDataset(*tensors), batch_size=batch_size)
 
 
 @pytest.mark.unit
@@ -461,15 +461,15 @@ def test_a_loader_trains_and_evaluates_like_the_tuple(tmp_path):
 def test_an_array_option_set_with_a_loader_warns(tmp_path):
     data, labels = _batch()
     loader = _as_loader(data, labels)
-    with pytest.warns(UserWarning, match="batchsize only applies"):
-        _model(tmp_path / "a").train_model(loader, **{**_HP, "batchsize": 4})
-    with pytest.warns(UserWarning, match="batchsize only applies"):
-        _model(tmp_path / "b").evaluate_model(loader, batchsize=4)
+    with pytest.warns(UserWarning, match="batch_size only applies"):
+        _model(tmp_path / "a").train_model(loader, **{**_HP, "batch_size": 4})
+    with pytest.warns(UserWarning, match="batch_size only applies"):
+        _model(tmp_path / "b").evaluate_model(loader, batch_size=4)
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=".*only appl")
         # Left at their defaults, or with a tuple to shape, they say nothing.
         _model(tmp_path / "c").train_model(loader)
-        _model(tmp_path / "d").train_model(loader, val=(data, labels), batchsize=4)
+        _model(tmp_path / "d").train_model(loader, val=(data, labels), batch_size=4)
 
 
 @pytest.mark.unit
@@ -529,7 +529,7 @@ def test_the_same_prng_trains_the_same_weights_without_the_global_stream(tmp_pat
         state = torch.get_rng_state()
         model.train_model(
             (data, labels),
-            **{**_HP, "batchsize": 4},
+            **{**_HP, "batch_size": 4},
             prng=np.random.default_rng(seed),
         )
         assert torch.equal(torch.get_rng_state(), state), "global stream drawn"

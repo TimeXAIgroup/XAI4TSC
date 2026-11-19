@@ -60,7 +60,7 @@ def test_model_trains_and_predicts(split_dataset, tmp_path):
     model.train_model(
         (train_data, train_labels),
         epochs=2,
-        batchsize=8,
+        batch_size=8,
         learn_rate=0.001,
         patience=2,
         save_best=False,
@@ -94,7 +94,7 @@ def test_lstm_trains_predicts_and_is_attributable(split_dataset, tmp_path):
     model.train_model(
         (train_data, train_labels),
         epochs=2,
-        batchsize=8,
+        batch_size=8,
         learn_rate=0.001,
         patience=2,
         save_best=False,
@@ -141,7 +141,7 @@ def test_patchtst_trains_predicts_and_is_attributable(split_dataset, tmp_path):
     model.train_model(
         (train_data, train_labels),
         epochs=2,
-        batchsize=8,
+        batch_size=8,
         learn_rate=0.001,
         patience=2,
         save_best=False,
@@ -186,7 +186,7 @@ def test_xlstm_trains_predicts_and_is_attributable(split_dataset, tmp_path):
     model.train_model(
         (train_data, train_labels),
         epochs=2,
-        batchsize=8,
+        batch_size=8,
         learn_rate=0.001,
         patience=2,
         save_best=False,
@@ -659,7 +659,7 @@ def test_model_learns_separable_task(config, tmp_path):
     model.train_model(
         (data, labels),
         epochs=60,
-        batchsize=16,
+        batch_size=16,
         learn_rate=0.01,
         patience=60,
         save_best=False,

@@ -50,7 +50,7 @@ def generate_explanation(
     visualization_type: Sequence[str] | str = ("points",),
     data_domain: str | Domain = Domain.TIME,
     threshold: float = 0.5,
-    batchsize: int | None = None,
+    batch_size: int | None = None,
 ) -> Explanation | None:
     """
     Generate an explanation for the given indices or for random samples.
@@ -82,7 +82,7 @@ def generate_explanation(
         read for a per-output (multi-label) encoding with
         ``targets="predicted"``, where it decides which outputs each sample is
         explained for.
-    batchsize : int, optional
+    batch_size : int, optional
         Samples per forward pass when the model is queried for its predictions
         (``targets="predicted"``), see
         :func:`~xai4tsc.models.base.predict_probs`. ``None`` (default) runs all
@@ -189,7 +189,7 @@ def generate_explanation(
         visualization_type=visualization_type,
         data_domain=data_domain,
         threshold=threshold,
-        batchsize=batchsize,
+        batch_size=batch_size,
     )
     return explanation
 
@@ -200,7 +200,7 @@ def _per_output_mask(
     labels: np.ndarray,
     targets: str,
     threshold: float,
-    batchsize: int | None = None,
+    batch_size: int | None = None,
 ) -> np.ndarray:
     """
     Build the ``(n_outputs, n_samples)`` mask of attributions that apply.
@@ -218,7 +218,7 @@ def _per_output_mask(
         those the model puts over *threshold*.
     threshold : float
         Decision threshold on the per-output probability.
-    batchsize : int, optional
+    batch_size : int, optional
         Samples per forward pass, ``None`` for one pass.
 
     Returns
@@ -231,7 +231,7 @@ def _per_output_mask(
     # predict_probs applies the model's own output activation, which for a
     # per-output model is a sigmoid - so this is a per-label probability and
     # not a share of a competitive softmax.
-    return (predict_probs(model, exp.data, batchsize) >= threshold).T
+    return (predict_probs(model, exp.data, batch_size) >= threshold).T
 
 
 def _get_explanation(
@@ -248,7 +248,7 @@ def _get_explanation(
     visualization_type: Sequence[str] = ("points",),
     data_domain: str | Domain = Domain.TIME,
     threshold: float = 0.5,
-    batchsize: int | None = None,
+    batch_size: int | None = None,
 ) -> Explanation:
     """
     Use the supplied parameters to explain the given samples.
@@ -297,7 +297,7 @@ def _get_explanation(
         ``targets="predicted"``, where it decides which outputs a sample is
         explained for, i.e. what
         :attr:`~xai4tsc.xai.Explanation.target_mask` records.
-    batchsize : int, optional
+    batch_size : int, optional
         Samples per forward pass when the model is queried for its predictions,
         ``None`` for one pass.
 
@@ -391,7 +391,7 @@ def _get_explanation(
         exp.exp_values = exp_values
         if per_output and targets != "all":
             exp.target_mask = _per_output_mask(
-                model, exp, labels, targets, threshold, batchsize
+                model, exp, labels, targets, threshold, batch_size
             )
         # `explained_targets` names one class per sample, which a stack does
         # not have: it stays unset here and is set by whoever reduces the stack
@@ -408,7 +408,7 @@ def _get_explanation(
     else:
         # Explain the model's predicted class for each sample.
         method_targets = (
-            predict_probs(model, exp.data, batchsize).argmax(axis=1).tolist()
+            predict_probs(model, exp.data, batch_size).argmax(axis=1).tolist()
         )
         exp.exp_values = explainer.explain(
             model, exp, device, method_targets, **exp.explainer_call_params

@@ -65,7 +65,7 @@ def test_sign_wraps_base_and_inherits_explanation_type():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("base", ["guided_backpropagation", {"method": "deeplift"}])
+@pytest.mark.parametrize("base", ["guided_backpropagation", {"explainer": "deeplift"}])
 def test_sign_rejects_a_base_that_is_not_an_explainer(base):
     with pytest.raises(TypeError, match="not a GradientExplainer"):
         SignExplainer(base)

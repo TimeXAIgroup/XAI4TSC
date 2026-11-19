@@ -185,10 +185,13 @@ Getting Started
    name. Supplying a key the runner will never read is a **warning**: the entry
    runs, but not as written. That second case is where most typos land, because a
    parameter name that does not match is dropped and the component silently uses
-   its own default. Note where parameters belong, which differs by entry kind:
-   explainers take theirs at the entry's top level, models under ``init_params``,
-   and metrics under ``metric_class_params`` or ``metric_call_params``. A parameter
-   in the wrong place is reported with the place it belongs.
+   its own default. For explainers and models an unknown constructor parameter is
+   therefore an **error**. Every component entry has the same shape: the
+   component's name (``explainer``, ``model``, ``metric``), its constructor
+   arguments under ``init_params``, its per-call options under ``call_params``, and
+   the runner's own settings beside them. A wrapper explainer names the explainer
+   it wraps as ``base`` in its ``init_params``, in the same shape. A parameter in
+   the wrong place is reported with the place it belongs.
 
    **Where defaults live.** Every default belongs to the package parameter that
    consumes it -- a model's or explainer's constructor, the arguments of

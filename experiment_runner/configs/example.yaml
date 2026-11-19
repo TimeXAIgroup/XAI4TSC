@@ -62,18 +62,19 @@ explanation_config:
       type: "random"
       count: 5
   explainers:
-    - method: Integrated_Gradients
-    - method: Guided_Backpropagation
-    - method: TSHAP                 # exact 2-player Shapley over time windows
-      window_length: 0.1           # fraction of T per window
-      stride: 10                   # compute every 10th window start (bounds cost)
-      perturb_baseline: "centroid"
-      background_data: train_set
+    - explainer: Integrated_Gradients
+    - explainer: Guided_Backpropagation
+    - explainer: TSHAP              # exact 2-player Shapley over time windows
+      init_params:
+        window_length: 0.1         # fraction of T per window
+        stride: 10                 # compute every 10th window start (bounds cost)
+        perturb_baseline: "centroid"
+        background_data: train_set
 
 # --- Metrics: time-domain ---
 evaluation_config:
   default_settings:
-    metric_class_params:
+    init_params:
       normalise: true
       abs: true
       disable_warnings: true

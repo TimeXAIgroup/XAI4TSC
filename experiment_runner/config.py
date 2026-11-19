@@ -477,9 +477,17 @@ class ConfigIssues:
 _ENTRY_EXTRAS = {
     "dataset": frozenset({"init_params", "overrides"}),
     "model": frozenset({"init_params", "model_ckpt_path", "class_name", "class_path"}),
-    "method": frozenset({"call_params", "class_name", "class_path"}),
+    "explainer": frozenset({"init_params", "call_params", "class_name", "class_path"}),
     "metric": frozenset(
-        {"animate", "animate_sample", "animate_fps", "class_name", "class_path"}
+        {
+            "init_params",
+            "call_params",
+            "animate",
+            "animate_sample",
+            "animate_fps",
+            "class_name",
+            "class_path",
+        }
     ),
 }
 
@@ -487,22 +495,30 @@ _ENTRY_EXTRAS = {
 _ENTRY_SECTIONS = {
     "dataset": ("data_config", "datasets"),
     "model": ("train_config", "models"),
-    "method": ("explanation_config", "explainers"),
+    "explainer": ("explanation_config", "explainers"),
     "metric": ("evaluation_config", "metrics"),
 }
 
-# Where a component's parameters belong. Explainers take theirs at the entry's top
-# level and so are absent here; the other two nest them
-# describes.
+# Where a component's parameters belong.
 _PARAM_HOME = {
     "model": "'init_params'",
-    "metric": "'metric_class_params' (constructor) or 'metric_call_params' (call time)",
+    "explainer": "'init_params'",
+    "metric": "'init_params' (constructor) or 'call_params' (call time)",
+}
+
+# Entry keys of the 1.x shape, each with the key that replaced it.
+_RENAMED_ENTRY_KEYS = {
+    "explainer": {"method": "explainer"},
+    "metric": {
+        "metric_class_params": "init_params",
+        "metric_call_params": "call_params",
+    },
 }
 
 _ENTRY_LABEL = {
     "dataset": "dataset setting",
     "model": "model entry key",
-    "method": "explainer entry key",
+    "explainer": "explainer entry key",
     "metric": "metric entry key",
 }
 
@@ -553,71 +569,6 @@ def _check_component_name(
 # Parameter names the framework supplies positionally at an explainer's call site,
 # so a `call_params` block must never set them (the splat would raise).
 _EXPLAIN_OWNED = frozenset({"model", "exp", "device", "targets"})
-
-
-def strip_runner_keys(
-    params: dict, method: str, config: dict | None = None, nested: bool = False
-) -> dict:
-    """
-    Drop the runner's own entry keys from an explainer's construction parameters.
-
-    An explainer takes its parameters at the entry's top level, so the dict handed
-    to :func:`~experiment_runner.explain.build_explainer` is the whole resolved entry:
-    the identity key, the ``default_settings`` the runner reads itself, and the
-    structural extras. :func:`~xai4tsc.utils.utils.dict_to_args` filters those out
-    against a named signature, but it returns the dict **unchanged** for a
-    constructor declaring ``**kwargs``, which would then receive ``method``,
-    ``target``, ``samples`` and the rest as if they had been configured for it.
-
-    A key the class itself names is kept, so an explainer that genuinely takes a
-    parameter called ``samples`` still gets it; for every component that declares a
-    named signature this function therefore changes nothing at all.
-
-    The owned names are derived, never listed: the identity key, the resolved
-    ``explanation_config.default_settings`` (which master's key whitelist produced)
-    and :data:`_ENTRY_EXTRAS`. A wrapper's nested ``base`` is stripped the same way
-    with one exception: ``method`` stays, because there it names the method the
-    runner builds and passes to the wrapper as its ``base``.
-
-    Parameters
-    ----------
-    params : dict
-        The entry copy about to be used as construction parameters.
-    method : str
-        The explainer's registry name, used to look up what it declares.
-    config : dict, optional
-        The resolved config, read for the ``default_settings`` names. Without it
-        only the identity key and the structural extras are stripped.
-    nested : bool, optional
-        ``True`` for a wrapper's ``base`` sub-dict, which keeps its ``method``.
-
-    Returns
-    -------
-    dict
-        A copy of *params* without the keys the runner owns.
-    """
-    owned = set(_ENTRY_EXTRAS["method"])
-    if not nested:
-        owned.add("method")
-    if config:
-        owned |= set(
-            (config.get("explanation_config") or {}).get("default_settings") or {}
-        )
-
-    cls = EXPLAINERS.get(str(method).lower())
-    named: set[str] = set()
-    if cls is not None and "__init__" in cls.__dict__:
-        named = set(inspect.signature(cls.__init__).parameters)
-
-    stripped = {
-        key: value for key, value in params.items() if key not in owned or key in named
-    }
-    base = stripped.get("base")
-    if isinstance(base, dict):
-        stripped["base"] = strip_runner_keys(
-            base, base.get("method", ""), config, nested=True
-        )
-    return stripped
 
 
 def _has_catch_all(func: object) -> bool:
@@ -776,6 +727,10 @@ def _report_param_block(
         )
 
 
+def _takes_nothing(self: object) -> None:
+    """Stand-in signature for a class that is built without any parameters."""
+
+
 def _param_blocks(
     kind: str, name: str, cls: type | None, entry: dict
 ) -> list[tuple[str, object, str, frozenset[str], bool]]:
@@ -795,7 +750,7 @@ def _param_blocks(
     Parameters
     ----------
     kind : str
-        Entry identity key: ``"dataset"``, ``"model"``, ``"method"`` or
+        Entry identity key: ``"dataset"``, ``"model"``, ``"explainer"`` or
         ``"metric"``.
     name : str
         The component's configured name.
@@ -810,7 +765,19 @@ def _param_blocks(
         One row per parameter block present on *entry*.
     """
     blocks: list[tuple[str, object, str, frozenset[str], bool]] = []
-    if kind == "method" and cls is not None:
+    if kind == "explainer" and cls is not None:
+        if "init_params" in entry:
+            # `build_explainer` passes parameters only to a class that defines its
+            # own __init__; for any other class every key would be dropped.
+            blocks.append(
+                (
+                    "init_params",
+                    cls.__init__ if "__init__" in cls.__dict__ else _takes_nothing,
+                    "this explainer's constructor",
+                    frozenset(),
+                    False,
+                )
+            )
         if "call_params" in entry:
             blocks.append(
                 (
@@ -823,7 +790,13 @@ def _param_blocks(
             )
     elif kind == "model" and cls is not None and "init_params" in entry:
         blocks.append(
-            ("init_params", cls.__init__, "this model's constructor", frozenset(), True)
+            (
+                "init_params",
+                cls.__init__,
+                "this model's constructor",
+                frozenset(),
+                False,
+            )
         )
     elif kind == "dataset":
         synthetic = SYNTHETIC_DATASETS.get(name)
@@ -841,21 +814,21 @@ def _param_blocks(
         quantus = QUANTUS_METRICS.get(name)
         target = quantus if quantus is not None else METRICS.get(name)
         if isinstance(target, type):
-            if "metric_class_params" in entry:
+            if "init_params" in entry:
                 blocks.append(
                     (
-                        "metric_class_params",
+                        "init_params",
                         target.__init__,
                         "this metric's constructor",
                         frozenset(),
                         True,
                     )
                 )
-            if "metric_call_params" in entry:
+            if "call_params" in entry:
                 call = target.__call__ if quantus is not None else target.evaluate
                 blocks.append(
                     (
-                        "metric_call_params",
+                        "call_params",
                         call,
                         "this metric at call time",
                         frozenset(),
@@ -875,60 +848,38 @@ def _validate_entry(
     allow_kwargs: bool = False,
 ) -> None:
     """Check one list entry's name and keys; see :func:`config_sanity_check`."""
-    overridable = set(defaults)
     name = entry.get(kind)
     where = f"{where} ({name})"
     cls = None
     if registry is not None and isinstance(name, str):
         cls = _check_component_name(kind, name, registry, where, issues)
 
-    # Explainers take their parameters at the entry's top level; a partial-wrapped
-    # metric has no introspectable signature, and model parameters are nested.
+    # Constructor parameters, to say where a misplaced one belongs; a
+    # partial-wrapped metric has no introspectable signature.
     params: set[str] = set()
-    if cls is not None and kind in ("method", "model"):
+    if cls is not None and kind in ("explainer", "model"):
         params = set(inspect.signature(cls.__init__).parameters) - {"self"}
 
-    accepted = {kind} | overridable | _ENTRY_EXTRAS[kind]
-    if kind == "method":
-        accepted |= params
-
-    # An explainer takes its construction parameters at the entry's top level, so a
-    # catch-all __init__ makes an unmatched key unverifiable rather than unknown:
-    # dict_to_args hands the whole entry to a VAR_KEYWORD constructor.
-    # `build_explainer` passes params only when the class defines its own
-    # __init__; for one that does not, nothing is handed over and an unmatched key
-    # is plainly unknown rather than unverifiable.
-    catch_all_init = (
-        kind == "method"
-        and cls is not None
-        and "__init__" in cls.__dict__
-        and _has_catch_all(cls.__init__)
-    )
-
+    accepted = {kind} | set(defaults) | _ENTRY_EXTRAS[kind]
+    renamed = _RENAMED_ENTRY_KEYS.get(kind, {})
     for key in entry:
         if key in accepted:
             continue
-        if kind in _PARAM_HOME and (key in params or kind == "metric"):
-            issues.warn(
+        if key in renamed:
+            issues.error(where, f"'{key}' was renamed to '{renamed[key]}'.")
+        elif kind in _PARAM_HOME and (key in params or kind == "metric"):
+            # On an explainer the run would use the default and move the scores.
+            report = issues.error if kind == "explainer" else issues.warn
+            report(
                 where,
                 f"'{key}' is not read at an entry's top level; "
-                f"{'parameters of this ' + kind} go under {_PARAM_HOME[kind]}.",
+                f"parameters of this {kind} go under {_PARAM_HOME[kind]}.",
             )
-        elif catch_all_init and not allow_kwargs:
-            issues.error(
-                where,
-                f"'{key}' cannot be verified: this explainer's constructor declares "
-                f"**kwargs, so no signature says whether it is read."
-                f"{_suggest(key, accepted)} Set general.allow_kwargs: true to pass "
-                "unchecked parameters through, or declare it as a named argument.",
-            )
-        elif not catch_all_init and (cls is not None or kind != "method"):
+        elif kind != "explainer" or cls is not None:
             # On an explainer the key is almost always a misspelled or renamed
-            # method parameter: dropping it would run the default and move the
-            # scores, so it stops the run. Elsewhere it stays a warning. An
-            # unresolved explainer has no signature to judge by; its name error
-            # already stops the run.
-            report = issues.error if kind == "method" else issues.warn
+            # method parameter, so it stops the run. An unresolved explainer has
+            # no signature to judge by; its name error already stops the run.
+            report = issues.error if kind == "explainer" else issues.warn
             label = _ENTRY_LABEL[kind]
             report(where, f"'{key}' is not a known {label}.{_suggest(key, accepted)}")
 
@@ -947,19 +898,15 @@ def _validate_entry(
             frozenset(defaults.get(block_key) or ()),
         )
 
-    # A wrapper explainer nests the method it wraps, with its own parameters.
-    if kind == "method" and isinstance(entry.get("base"), dict):
+    # A wrapper explainer nests the explainer it wraps, in the same entry shape.
+    init = entry.get("init_params")
+    base = init.get("base") if isinstance(init, dict) else None
+    if kind == "explainer" and isinstance(base, dict):
         _validate_entry(
-            entry["base"],
-            kind,
-            f"{where}.base",
-            defaults,
-            registry,
-            issues,
-            allow_kwargs,
+            base, kind, f"{where}.init_params.base", {}, registry, issues, allow_kwargs
         )
         # SIGN raises on a non-gradient base only when built, after training.
-        base_cls = EXPLAINERS.get(str(entry["base"].get("method", "")).lower())
+        base_cls = EXPLAINERS.get(str(base.get("explainer", "")).lower())
         if (
             isinstance(cls, type)
             and issubclass(cls, SignExplainer)
@@ -967,15 +914,15 @@ def _validate_entry(
             and not issubclass(base_cls, GradientExplainer)
         ):
             issues.error(
-                f"{where}.base",
-                f"SIGN needs a gradient-based base; '{entry['base']['method']}' "
+                f"{where}.init_params.base",
+                f"SIGN needs a gradient-based base; '{base['explainer']}' "
                 "is not a GradientExplainer.",
             )
 
 
 def _validate_entries(config: dict, issues: ConfigIssues) -> None:
     """Validate every component list entry's name and keys."""
-    registries = {"model": MODELS, "method": EXPLAINERS, "metric": METRICS}
+    registries = {"model": MODELS, "explainer": EXPLAINERS, "metric": METRICS}
     allow_kwargs = bool((config.get("general") or {}).get("allow_kwargs", False))
     for kind, (section, list_key) in _ENTRY_SECTIONS.items():
         block = config.get(section) or {}
@@ -1263,7 +1210,7 @@ def _validate_visualization_types(config: dict, issues: ConfigIssues) -> None:
             if vtype not in styles:
                 issues.error(
                     f"explanation_config.explainers[{index}] "
-                    f"('{entry.get('method', '?')}').visualization_type",
+                    f"('{entry.get('explainer', '?')}').visualization_type",
                     f"must list values from {list(styles)}, got {vtype!r}.",
                 )
 
@@ -1288,8 +1235,8 @@ def _validate_explanation_samples(config: dict, issues: ConfigIssues) -> None:
     for index, entry in enumerate(section.get("explainers") or []):
         if not isinstance(entry, dict):
             continue
-        method = entry.get("method", "?")
-        where = f"explanation_config.explainers[{index}] ('{method}')"
+        name = entry.get("explainer", "?")
+        where = f"explanation_config.explainers[{index}] ('{name}')"
         samples = entry.get("samples")
         if not isinstance(samples, dict):
             continue
@@ -1452,14 +1399,15 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
 
     explainer_domains: set = set()
     for exp_conf in config["explanation_config"]["explainers"]:
-        cls = EXPLAINERS.get(exp_conf["method"].lower())
+        # A missing or renamed identity key is already in the report.
+        cls = EXPLAINERS.get(str(exp_conf.get("explainer", "")).lower())
         if cls is None:
             continue
         accepted = getattr(cls, "accepts_data_domains", set())
         unreadable = data_domains - accepted if accepted else set()
         if accepted and not (data_domains & accepted):
             err_msg = (
-                f"Explainer '{exp_conf['method']}' consumes "
+                f"Explainer '{exp_conf['explainer']}' consumes "
                 f"{{{', '.join(sorted(d.value for d in accepted))}}} data, but no "
                 "configured dataset provides it."
             )
@@ -1468,7 +1416,7 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
         if unreadable:
             logger.warning(
                 "Explainer '%s' cannot consume %s data; those datasets will fail.",
-                exp_conf["method"],
+                exp_conf["explainer"],
                 ", ".join(sorted(d.value for d in unreadable)),
             )
         # A plain attributor explains in whichever domain the data is, so its

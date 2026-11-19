@@ -34,7 +34,7 @@ def build_evaluator(metric_conf: dict) -> EvaluatorBase:
     ----------
     metric_conf : dict
         Metric configuration dict with keys ``"metric"`` (a ``METRICS`` key) and
-        ``"metric_class_params"``. The params are filtered to the metric's
+        ``"init_params"``. The params are filtered to the metric's
         constructor, so shared Quantus-only params (e.g. ``normalise``) do not
         break a native evaluator.
 
@@ -42,7 +42,7 @@ def build_evaluator(metric_conf: dict) -> EvaluatorBase:
     -------
     EvaluatorBase
         The configured evaluator, to pass to :func:`~xai4tsc.evaluate` with the
-        entry's ``metric_call_params``.
+        entry's ``call_params``.
 
     Raises
     ------
@@ -51,7 +51,7 @@ def build_evaluator(metric_conf: dict) -> EvaluatorBase:
         function.
     """
     name = metric_conf["metric"]
-    class_params = dict(metric_conf.get("metric_class_params") or {})
+    class_params = dict(metric_conf.get("init_params") or {})
     perturb = class_params.get("perturb_func")
     if name in QUANTUS_METRICS and isinstance(perturb, str):
         try:
@@ -76,14 +76,14 @@ def _animate(
     Only the perturbation metrics (frequency / time-frequency) expose an
     ``animate`` method; for any other metric this is a no-op. The metric is built
     with the explanation's domain transform and the configured
-    ``metric_class_params`` (filtered to its constructor).
+    ``init_params`` (filtered to its constructor).
 
     Parameters
     ----------
     model :
         The model being explained.
     metric_conf : dict
-        Metric configuration (``"metric"``, optional ``"metric_class_params"``,
+        Metric configuration (``"metric"``, optional ``"init_params"``,
         optional ``"animate_sample"`` / ``"animate_fps"``).
     explanation : Explanation
         The explanation to animate (provides ``transform`` and ``exp_values``).
@@ -104,7 +104,7 @@ def _animate(
         )
         return None
 
-    init_params = dict(metric_conf.get("metric_class_params", {}))
+    init_params = dict(metric_conf.get("init_params") or {})
     init_params["transform"] = explanation.transform
     init_params = dict_to_args(init_params, metric_cls.__init__)
     metric = metric_cls(**(init_params or {}))

@@ -54,11 +54,11 @@ explanation_config:
       count: 5
     save_exp_values: false
   explainers:
-    - method: "Integrated_Gradients"
+    - explainer: "Integrated_Gradients"
 
 evaluation_config:
   default_settings:
-    metric_class_params:
+    init_params:
       normalise: true
       abs: true
       disable_warnings: true

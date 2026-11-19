@@ -83,7 +83,7 @@ def _check_name_collision(kind: str, entry: dict, existing: object) -> None:
     Parameters
     ----------
     kind : str
-        The entry's id key (``"model"``, ``"method"``, ``"metric"``).
+        The entry's id key (``"model"``, ``"explainer"``, ``"metric"``).
     entry : dict
         The config entry.
     existing : object
@@ -179,7 +179,7 @@ def load_external_components(config: dict) -> None:
         (
             "explanation_config",
             "explainers",
-            "method",
+            "explainer",
             ExplainerBase,
             EXPLAINERS,
             str.lower,
@@ -188,6 +188,9 @@ def load_external_components(config: dict) -> None:
     )
     for section, list_key, id_key, base, table, fold in families:
         for entry in config.get(section, {}).get(list_key, []):
+            # A missing or 1.x identity key is reported by the entry check.
+            if not isinstance(entry.get(id_key), str):
+                continue
             key = fold(entry[id_key])
             if key in table:
                 _check_name_collision(id_key, entry, table[key])

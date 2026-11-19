@@ -65,12 +65,13 @@ explanation_config:
       type: "random"
       count: 10
   explainers:
-    - method: Integrated_Gradients    # single cheap gradient explainer
-      n_steps: 10                     # more steps make the attribution more accurate
+    - explainer: Integrated_Gradients # single cheap gradient explainer
+      init_params:
+        n_steps: 10                   # more steps make the attribution more accurate
 
 evaluation_config:
   default_settings:
-    metric_class_params:
+    init_params:
       normalise: true
       abs: true
       disable_warnings: true

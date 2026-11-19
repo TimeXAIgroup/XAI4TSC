@@ -152,7 +152,8 @@ outside the package through `class_name` + `class_path` on its entry, behind
   (a `DataType` set), and `explanation_domains` (a `Domain` set).
 - Implement `explain(...)`, returning an array shaped `(n_samples, C, T)` — or
   `(n_classes, n_samples, C, T)` when explaining all classes.
-- Declare options that configure the method as `__init__` arguments; the
+- Declare options that configure the method as `__init__` arguments (an
+  `init_params` block on a runner entry); the
   instance is kept on `Explanation.explainer`, and a metric that re-explains runs
   a deep copy of it, so the explainer must survive `copy.deepcopy`. Options a method takes per call go in
   `explain`'s `**kwargs`, which callers supply via `generate_explanation`'s

@@ -122,16 +122,18 @@ def test_tshap_through_runner_adapter(trained_model, split_dataset, tmp_path):
     test_data, test_labels = splits[1][0], splits[1][1]
 
     explainer_config = {
-        "method": "TSHAP",
+        "explainer": "TSHAP",
         "target": "predicted",
         "threshold": 0.5,
         "samples": {"type": "index", "indices": [0, 1]},
         "visualization_type": ["points"],
         "save_exp_values": False,
-        "window_length": 0.1,
-        "stride": 3,
-        "perturb_baseline": "centroid",
-        "background_data": "train_set",
+        "init_params": {
+            "window_length": 0.1,
+            "stride": 3,
+            "perturb_baseline": "centroid",
+            "background_data": "train_set",
+        },
     }
 
     explanation = runner_explain._generate_explanation(
@@ -154,4 +156,4 @@ def test_tshap_through_runner_adapter(trained_model, split_dataset, tmp_path):
     assert explanation.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(explanation.exp_values))
     # The selector must not have been mutated into an array in the user's config.
-    assert explainer_config["background_data"] == "train_set"
+    assert explainer_config["init_params"]["background_data"] == "train_set"

@@ -443,10 +443,10 @@ def _check_sample_indices(
             continue
         out_of_range = [i for i in indices if isinstance(i, int) and i >= n_test]
         if out_of_range:
-            method = entry.get("method", "?")
+            name = entry.get("explainer", "?")
             msg = (
                 f"Dataset '{dataset_id}': explanation_config.explainers[{index}] "
-                f"('{method}') requests sample indices {out_of_range}, but the "
+                f"('{name}') requests sample indices {out_of_range}, but the "
                 f"test split has {n_test} samples (valid: 0-{n_test - 1})."
             )
             logger.error(msg)

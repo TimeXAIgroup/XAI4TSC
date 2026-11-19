@@ -177,7 +177,7 @@ def test_result_row_seed_is_empty_when_unseeded():
 def _explanation_config(samples, method="Integrated_Gradients"):
     return {
         "default_settings": {"samples": {"type": "index", "indices": [0]}},
-        "explainers": [{"method": method, "samples": samples}],
+        "explainers": [{"explainer": method, "samples": samples}],
     }
 
 
@@ -231,7 +231,7 @@ def test_indices_inherited_from_default_settings_are_checked(tmp_path):
         "evaluation_config": {"metrics": []},
         "explanation_config": {
             "default_settings": {"samples": {"type": "index", "indices": [0, 4242]}},
-            "explainers": [{"method": "Integrated_Gradients"}],
+            "explainers": [{"explainer": "Integrated_Gradients"}],
         },
     }
     config = config_resolve(user, MASTER_CONFIG)

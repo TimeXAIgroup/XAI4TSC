@@ -106,8 +106,8 @@ _RUNNER_OWNED: frozenset[tuple[str, str]] = frozenset(
         # Quantus parameters fan out to ~37 metric classes and are per-metric
         # rather than per-section, so they are not derived; the partial-wrapped
         # registry entries expose only the adapter's own parameters anyway.
-        ("evaluation_config", "metric_class_params"),
-        ("evaluation_config", "metric_call_params"),
+        ("evaluation_config", "init_params"),
+        ("evaluation_config", "call_params"),
     }
 )
 """Config keys with no package owner, for which ``master.yaml`` is the source."""

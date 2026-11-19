@@ -19,7 +19,6 @@ from xai4tsc.data.base import decode_labels
 from xai4tsc.utils.utils import dict_to_args
 from xai4tsc.xai.explain import generate_explanation
 
-from .config import strip_runner_keys
 from .lookups import EXPLAINERS, build_transform
 
 if TYPE_CHECKING:
@@ -34,11 +33,12 @@ logger = logging.getLogger("xai4tsc.runner.explain")
 
 def _explainer_display_name(explainer_config: dict) -> str:
     """
-    Return ``"WRAPPER-BASE"`` for wrapper explainers, else the method name.
+    Return ``"WRAPPER-BASE"`` for wrapper explainers, else the explainer name.
 
-    Wrapper entries carry a nested ``base`` config; surfacing the base method
-    distinguishes e.g. ``SIGN-Integrated_Gradients`` from ``SIGN-DeepLift`` in
-    logs and result folders (and avoids same-name folders colliding).
+    Wrapper entries carry a nested ``base`` entry in their ``init_params``;
+    surfacing the base explainer distinguishes e.g. ``SIGN-Integrated_Gradients``
+    from ``SIGN-DeepLift`` in logs and result folders (and avoids same-name folders
+    colliding).
 
     Parameters
     ----------
@@ -48,14 +48,14 @@ def _explainer_display_name(explainer_config: dict) -> str:
     Returns
     -------
     str
-        ``"<method>-<base method>"`` when a nested ``base`` method is present,
-        otherwise ``"<method>"``.
+        ``"<explainer>-<base explainer>"`` when a nested ``base`` names one,
+        otherwise ``"<explainer>"``.
     """
-    method = explainer_config["method"]
-    base = explainer_config.get("base")
-    if isinstance(base, dict) and base.get("method"):
-        return f"{str(method).upper()}-{base['method']}"
-    return method
+    name = explainer_config["explainer"]
+    base = (explainer_config.get("init_params") or {}).get("base")
+    if isinstance(base, dict) and base.get("explainer"):
+        return f"{str(name).upper()}-{base['explainer']}"
+    return name
 
 
 def _resolve_background_data(
@@ -99,10 +99,10 @@ def _inject_seed(params: dict, seed: int | None) -> dict:
     """
     Fill in a derived seed wherever the config did not state one.
 
-    Applied to the explainer entry and, recursively, to the ``base`` of a wrapper,
-    because :func:`_build_base` builds the wrapped method from that sub-dict alone -
-    a seed left at the top level would never reach a stochastic base. A bare string
-    base is promoted to a dict so it can carry one.
+    Applied to the explainer's ``init_params`` and, recursively, to those of a
+    wrapper's ``base`` entry, which is built from its own ``init_params`` alone - a
+    seed left at the top level would never reach a stochastic base. A bare string
+    base is promoted to an entry so it can carry one.
 
     The test is key *presence*, not truthiness: ``seed: null`` is the documented way
     to opt a component out of seeding, so it has to survive. An explicitly
@@ -111,7 +111,7 @@ def _inject_seed(params: dict, seed: int | None) -> dict:
     Parameters
     ----------
     params : dict
-        Explainer params to fill in; mutated and returned.
+        The explainer's ``init_params`` to fill in; mutated and returned.
     seed : int or None
         The derived seed, or ``None`` under ``reproducible: false``.
 
@@ -124,9 +124,11 @@ def _inject_seed(params: dict, seed: int | None) -> dict:
         params["seed"] = seed
     base = params.get("base")
     if isinstance(base, str):
-        base = {"method": base}
+        base = {"explainer": base}
     if isinstance(base, dict):
-        params["base"] = _inject_seed(dict(base), seed)
+        init = base.get("init_params")
+        base = {**base, "init_params": _inject_seed(dict(init or {}), seed)}
+        params["base"] = base
     return params
 
 
@@ -167,27 +169,46 @@ def build_explainer(method: str, params: dict | None) -> ExplainerBase:
     return explainer_class()
 
 
-def _build_base(entry: dict) -> ExplainerBase:
+def _build_from_entry(
+    name: str,
+    init_params: dict,
+    splits: dict[str, np.ndarray | None] | None = None,
+) -> ExplainerBase:
     """
-    Build a wrapper's ``base`` explainer from its config sub-dict.
+    Build an explainer from its name and ``init_params``, resolving runner specs.
 
-    A base that is itself a wrapper has its own ``base`` built first.
+    YAML cannot hold the objects some constructors take, so three values are
+    built first: a ``transform`` spec into a transform, a wrapper's ``base`` entry
+    into the explainer it names (in the same way, recursively), and a
+    ``background_data`` selector into the split it names.
 
     Parameters
     ----------
-    entry : dict
-        ``{"method": <name>, **params}`` for the wrapped explainer.
+    name : str
+        Explainer name, as in :data:`~experiment_runner.lookups.EXPLAINERS`.
+    init_params : dict
+        The entry's ``init_params``; not mutated.
+    splits : dict, optional
+        Selector name to split array, for ``background_data``.
 
     Returns
     -------
     ExplainerBase
-        The explainer instance to pass to the wrapper.
+        The explainer instance.
     """
-    params = dict(entry)
-    method = params.pop("method")
-    if isinstance(params.get("base"), dict):
-        params["base"] = _build_base(params["base"])
-    return build_explainer(method, params)
+    params = dict(init_params)
+    if "transform" in params:
+        params["transform"] = build_transform(params["transform"])
+    base = params.get("base")
+    if isinstance(base, dict):
+        params["base"] = _build_from_entry(
+            base["explainer"], base.get("init_params") or {}, splits
+        )
+    if "background_data" in params:
+        params["background_data"] = _resolve_background_data(
+            params["background_data"], splits
+        )
+    return build_explainer(name, params)
 
 
 def _generate_explanation(
@@ -267,35 +288,20 @@ def _generate_explanation(
 
     Notes
     -----
-    An entry's top-level keys are the explainer's construction parameters; a
-    nested ``call_params`` block holds per-call options, which are passed to
-    ``explain()`` and recorded on ``Explanation.explainer_call_params`` so the
-    re-explaining metrics replay the same call. The keys the runner reads itself
-    are removed first (:func:`~experiment_runner.config.strip_runner_keys`), so
-    they cannot arrive as construction parameters.
+    An entry's ``init_params`` are the explainer's construction parameters; its
+    ``call_params`` hold per-call options, which are passed to ``explain()`` and
+    recorded on ``Explanation.explainer_call_params`` so the re-explaining metrics
+    replay the same call. The runner's own keys sit beside them at the entry's
+    top level and never reach the explainer.
     """
-    # Resolve runtime-only params into a copy; never mutate explainer_config.
-    params = _inject_seed(dict(explainer_config), seed)
-    # Popped, not read: `dict_to_args` passes the whole dict to a constructor
-    # declaring **kwargs, so a `call_params` left in would arrive as a
-    # construction argument.
-    call_params = params.pop("call_params", None)
-    # A non-mapping is reported by the config check; coerce rather than hand it to
-    # `dict()`, which would raise an error naming neither the key nor the entry.
+    # Non-mappings are reported by the config check; coerce rather than hand them
+    # to `dict()`, which would raise an error naming neither the key nor the entry.
+    init = explainer_config.get("init_params")
+    call_params = explainer_config.get("call_params")
     call_params = call_params if isinstance(call_params, dict) else {}
-    # The entry doubles as the construction params, so the keys the runner reads
-    # itself have to come off before the explainer sees them: `dict_to_args` drops
-    # them for a named signature but hands the lot to a `**kwargs` constructor.
-    params = strip_runner_keys(params, explainer_config["method"], config)
-    if "transform" in params:
-        params["transform"] = build_transform(params["transform"])
-    if isinstance(params.get("base"), dict):
-        params["base"] = _build_base(params["base"])
-    if "background_data" in explainer_config:
-        params["background_data"] = _resolve_background_data(
-            explainer_config["background_data"], splits
-        )
-    explainer = build_explainer(explainer_config["method"], params)
+    # Resolve runtime-only params into a copy; never mutate explainer_config.
+    params = _inject_seed(dict(init) if isinstance(init, dict) else {}, seed)
+    explainer = _build_from_entry(explainer_config["explainer"], params, splits)
 
     if explanation_dir is None:
         base = save_path if save_path is not None else Path(config["results_rel_path"])

@@ -26,8 +26,8 @@ def test_a_baseline_name_on_a_quantus_metric_is_rejected(name):
     # says what to write instead. Raised before the metric runs.
     conf = {
         "metric": "Region Segmentation",
-        "metric_class_params": {"perturb_func": name},
-        "metric_call_params": {},
+        "init_params": {"perturb_func": name},
+        "call_params": {},
     }
     with pytest.raises(
         ValueError, match=f"Region Segmentation: .*perturb_baseline: {name}"
@@ -42,7 +42,7 @@ def test_build_evaluator_maps_a_quantus_name_to_its_class():
     from xai4tsc.evaluation import QuantusEvaluator
 
     evaluator = build_evaluator(
-        {"metric": "Region Segmentation", "metric_class_params": {"patch_size": 4}}
+        {"metric": "Region Segmentation", "init_params": {"patch_size": 4}}
     )
     assert isinstance(evaluator, QuantusEvaluator)
     assert evaluator.quantus_class is quantus.RegionPerturbation
@@ -55,7 +55,7 @@ def test_build_evaluator_filters_params_a_native_metric_does_not_take():
     evaluator = build_evaluator(
         {
             "metric": "Frequency Perturbation",
-            "metric_class_params": {"normalise": True, "features_in_step": 3},
+            "init_params": {"normalise": True, "features_in_step": 3},
         }
     )
     assert isinstance(evaluator, FrequencyEvaluator)

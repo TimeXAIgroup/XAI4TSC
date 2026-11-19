@@ -197,7 +197,7 @@ def test_visualization_type_default_is_immutable():
 def test_resolve_gives_every_entry_the_section_defaults():
     user = _minimal_user_config(
         data_config={"datasets": [{"dataset": "GunPoint"}]},
-        explanation_config={"explainers": [{"method": "Integrated_Gradients"}]},
+        explanation_config={"explainers": [{"explainer": "Integrated_Gradients"}]},
     )
     config = config_resolve(user, MASTER_CONFIG)
 
@@ -232,7 +232,10 @@ def test_resolved_entries_share_no_nested_objects():
     """
     user = _minimal_user_config(
         explanation_config={
-            "explainers": [{"method": "Integrated_Gradients"}, {"method": "DeepLift"}]
+            "explainers": [
+                {"explainer": "Integrated_Gradients"},
+                {"explainer": "DeepLift"},
+            ]
         }
     )
     block = config_resolve(user, MASTER_CONFIG)["explanation_config"]

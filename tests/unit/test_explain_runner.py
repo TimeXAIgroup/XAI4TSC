@@ -26,14 +26,17 @@ from xai4tsc.xai.feature_attribution import IntegratedGradientsExplainer
 @pytest.mark.unit
 def test_display_name_plain_method():
     assert (
-        runner_explain._explainer_display_name({"method": "integrated_gradients"})
+        runner_explain._explainer_display_name({"explainer": "integrated_gradients"})
         == "integrated_gradients"
     )
 
 
 @pytest.mark.unit
 def test_display_name_wrapper_appends_base():
-    cfg = {"method": "SIGN", "base": {"method": "Integrated_Gradients"}}
+    cfg = {
+        "explainer": "SIGN",
+        "init_params": {"base": {"explainer": "Integrated_Gradients"}},
+    }
     assert runner_explain._explainer_display_name(cfg) == "SIGN-Integrated_Gradients"
 
 
@@ -78,7 +81,7 @@ def _patch_recorder(monkeypatch, return_value):
 
 def _explainer_config(sample_type, **extra):
     cfg = {
-        "method": "integrated_gradients",
+        "explainer": "integrated_gradients",
         "target": "predicted",
         "threshold": 0.5,
         "samples": {"type": sample_type},
@@ -119,13 +122,13 @@ def test_by_index_branch_passes_indices(tmp_path, monkeypatch):
 def test_wrapper_save_folder_uses_qualified_name(tmp_path, monkeypatch):
     calls = _patch_recorder(monkeypatch, _make_explanation(_OkEncoder()))
     cfg = {
-        "method": "SIGN",
+        "explainer": "SIGN",
         "target": "predicted",
         "threshold": 0.5,
         "samples": {"type": "index", "indices": [0, 2]},
         "visualization_type": ["points"],
         "save_exp_values": False,
-        "base": {"method": "Integrated_Gradients"},
+        "init_params": {"base": {"explainer": "Integrated_Gradients"}},
     }
 
     runner_explain._generate_explanation(
@@ -148,10 +151,17 @@ def test_wrapper_base_is_built_before_the_wrapper(tmp_path, monkeypatch):
     calls = _patch_recorder(monkeypatch, _make_explanation(_OkEncoder()))
     cfg = _explainer_config(
         "index",
-        method="Frequency",
-        base={
-            "method": "SIGN",
-            "base": {"method": "Integrated_Gradients", "n_steps": 7},
+        explainer="Frequency",
+        init_params={
+            "base": {
+                "explainer": "SIGN",
+                "init_params": {
+                    "base": {
+                        "explainer": "Integrated_Gradients",
+                        "init_params": {"n_steps": 7},
+                    }
+                },
+            }
         },
     )
     cfg["samples"]["indices"] = [0]
@@ -170,7 +180,11 @@ def test_wrapper_base_is_built_before_the_wrapper(tmp_path, monkeypatch):
     assert isinstance(sign, SignExplainer)
     assert isinstance(sign._base, IntegratedGradientsExplainer)
     assert sign._base._attribute_kwargs["n_steps"] == 7
-    assert cfg["base"]["method"] == "SIGN"  # the config is not consumed
+    # The config is not consumed: no derived seed or built object written back.
+    assert cfg["init_params"]["base"]["init_params"]["base"] == {
+        "explainer": "Integrated_Gradients",
+        "init_params": {"n_steps": 7},
+    }
 
 
 @pytest.mark.unit
@@ -304,29 +318,26 @@ def test_save_path_overrides_config_base(tmp_path, monkeypatch):
     )
 
 
-# ── the runner's own entry keys are not construction parameters ───────────────
+# ── only init_params reach the constructor ─────────────────────────────────────
 
 
 @pytest.mark.unit
-def test_adapter_strips_its_own_keys_before_building_the_explainer(
-    tmp_path, monkeypatch
-):
+def test_only_init_params_reach_the_constructor(tmp_path, monkeypatch):
     """
-    Keep the runner's own keys out of the explainer's constructor.
+    The runner's own keys sit beside init_params and never reach the explainer.
 
-    The entry doubles as the construction params, so they must come off:
-    `dict_to_args` drops them for a named signature but hands the whole dict to a
-    constructor declaring `**kwargs`.
+    `dict_to_args` hands a constructor declaring `**kwargs` the whole dict, so this
+    dict is exactly what such an explainer would be built with.
     """
     _patch_recorder(monkeypatch, _make_explanation(_OkEncoder()))
     built = {}
 
-    def _build(method, params):
+    def _build(name, params):
         built["params"] = params
         return IntegratedGradientsExplainer()
 
     monkeypatch.setattr(runner_explain, "build_explainer", _build)
-    cfg = _explainer_config("index")
+    cfg = _explainer_config("index", init_params={"n_steps": 5})
     cfg["samples"]["indices"] = [0]
 
     runner_explain._generate_explanation(
@@ -334,25 +345,12 @@ def test_adapter_strips_its_own_keys_before_building_the_explainer(
         data=np.zeros((4, 1, 4), dtype=np.float32),
         labels=np.array([0, 1, 0, 1]),
         encoder=_OkEncoder(),
-        config={
-            "results_rel_path": tmp_path,
-            "explanation_config": {
-                "default_settings": {
-                    "target": None,
-                    "threshold": None,
-                    "samples": None,
-                    "visualization_type": None,
-                    "save_exp_values": None,
-                }
-            },
-        },
+        config={"results_rel_path": tmp_path},
         explainer_config=cfg,
         seed=11,
     )
 
-    assert built["params"] == {"seed": 11}, (
-        "only real constructor parameters may reach the explainer"
-    )
+    assert built["params"] == {"n_steps": 5, "seed": 11}
 
 
 # ── build_explainer ───────────────────────────────────────────────────────────

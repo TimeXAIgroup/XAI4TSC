@@ -313,7 +313,7 @@ framework's canonical ``(B, C, T)``. It is passed on to the Quantus metric; left
 unset there it is inferred from the shape, and the guess is wrong for an input with
 more channels than timesteps. Pass it through ``call_params`` when calling
 :func:`~xai4tsc.evaluation.evaluate`, or set it under
-``evaluation_config.default_settings.metric_call_params`` in a runner config.
+``evaluation_config.default_settings.call_params`` in a runner config.
 ``softmax`` likewise follows ``model.output_activation`` unless given in
 ``call_params``.
 

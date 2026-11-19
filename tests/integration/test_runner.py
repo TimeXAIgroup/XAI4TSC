@@ -343,11 +343,13 @@ def test_failing_explainer_does_not_discard_the_rest(
     # TimeFrequency requires an explicit transform and raises without one.
     config["explanation_config"]["explainers"] = [
         {
-            "method": "TimeFrequency",
-            "base": {"method": "Guided_Backpropagation"},
-            "transform": None,
+            "explainer": "TimeFrequency",
+            "init_params": {
+                "base": {"explainer": "Guided_Backpropagation"},
+                "transform": None,
+            },
         },
-        {"method": "Integrated_Gradients"},
+        {"explainer": "Integrated_Gradients"},
     ]
     failures = main(str(_write_config(config, tmp_path)))
 
@@ -446,8 +448,8 @@ def test_duplicate_explainer_entries_keep_separate_plots(
 
     config = _resolve_config(cache_root, results_rel)
     config["explanation_config"]["explainers"] = [
-        {"method": "Integrated_Gradients", "n_steps": 4},
-        {"method": "Integrated_Gradients", "n_steps": 16},
+        {"explainer": "Integrated_Gradients", "init_params": {"n_steps": 4}},
+        {"explainer": "Integrated_Gradients", "init_params": {"n_steps": 16}},
     ]
     assert main(str(_write_config(config, tmp_path))) == 0
 
@@ -547,7 +549,7 @@ def test_a_metric_that_cannot_be_built_is_an_error_row(
 
     config = _resolve_config(cache_root, results_rel)
     config["evaluation_config"]["metrics"] = [
-        {"metric": "Pixel-Flipping", "metric_class_params": {"perturb_func": "nope"}},
+        {"metric": "Pixel-Flipping", "init_params": {"perturb_func": "nope"}},
         {"metric": "Complexity"},
     ]
     assert main(str(_write_config(config, tmp_path))) == 1
@@ -570,11 +572,13 @@ def test_status_skipped_domain_row_is_recorded(ucr_dataset_path, tmp_path, monke
     # A FREQUENCY-only metric alongside a FREQUENCY explainer (so the config
     # validates) and a TIME explainer that cannot satisfy it.
     config["explanation_config"]["explainers"] = [
-        {"method": "Integrated_Gradients"},
+        {"explainer": "Integrated_Gradients"},
         {
-            "method": "Frequency",
-            "base": {"method": "Integrated_Gradients"},
-            "transform": {"name": "rfft", "params": {}},
+            "explainer": "Frequency",
+            "init_params": {
+                "base": {"explainer": "Integrated_Gradients"},
+                "transform": {"name": "rfft", "params": {}},
+            },
         },
     ]
     config["evaluation_config"]["metrics"] = [{"metric": "Frequency Perturbation"}]
@@ -607,11 +611,13 @@ def test_quantus_metrics_follow_their_group_across_domains(
 
     config = _resolve_config(cache_root, results_rel)
     config["explanation_config"]["explainers"] = [
-        {"method": "Integrated_Gradients"},
+        {"explainer": "Integrated_Gradients"},
         {
-            "method": "Frequency",
-            "base": {"method": "Integrated_Gradients"},
-            "transform": {"name": "rfft", "params": {}},
+            "explainer": "Frequency",
+            "init_params": {
+                "base": {"explainer": "Integrated_Gradients"},
+                "transform": {"name": "rfft", "params": {}},
+            },
         },
     ]
     config["evaluation_config"]["metrics"] = [
@@ -996,12 +1002,14 @@ def test_freqrise_fft_needs_no_transform(ucr_dataset_path, tmp_path, monkeypatch
     config = _resolve_config(cache_root, results_rel)
     config["explanation_config"]["explainers"] = [
         {
-            "method": "FreqRISE",
-            "domain": "fft",  # deliberately no `transform`
-            "num_batches": 2,
-            "masks_per_batch": 4,
-            "num_cells": 8,
-            "seed": 0,
+            "explainer": "FreqRISE",
+            "init_params": {
+                "domain": "fft",  # deliberately no `transform`
+                "num_batches": 2,
+                "masks_per_batch": 4,
+                "num_cells": 8,
+                "seed": 0,
+            },
         }
     ]
     config["evaluation_config"]["metrics"] = [{"metric": "Frequency Perturbation"}]
@@ -1128,7 +1136,7 @@ def test_a_result_is_identical_alone_and_in_a_multi_entry_run(tmp_path, monkeypa
             {"dataset": "local_ds", "path": str(data_dir)}
         ]
         models = [{"model": "FCN", "init_params": {"in_channels": 1, "num_classes": 2}}]
-        explainers = [{"method": "Integrated_Gradients"}]
+        explainers = [{"explainer": "Integrated_Gradients"}]
         metrics = [{"metric": "Complexity"}]
         if crowded:
             # Extra entries *before* the target ones, which is what used to move it.
@@ -1139,7 +1147,7 @@ def test_a_result_is_identical_alone_and_in_a_multi_entry_run(tmp_path, monkeypa
                 },
                 *models,
             ]
-            explainers = [{"method": "DeepLift"}, *explainers]
+            explainers = [{"explainer": "DeepLift"}, *explainers]
             metrics = [{"metric": "Sparseness"}, *metrics]
         config["train_config"]["models"] = models
         config["explanation_config"]["explainers"] = explainers
@@ -1509,16 +1517,18 @@ def _multi_label_config(cache_path: Path, results_rel: str, target: str) -> dict
             },
             "explainers": [
                 {
-                    "method": "FreqRISE",
-                    "domain": "fft",
-                    "num_batches": 4,
-                    "masks_per_batch": 4,
-                    "num_cells": 8,
+                    "explainer": "FreqRISE",
+                    "init_params": {
+                        "domain": "fft",
+                        "num_batches": 4,
+                        "masks_per_batch": 4,
+                        "num_cells": 8,
+                    },
                 }
             ],
         },
         "evaluation_config": {
-            "default_settings": {"metric_call_params": {"softmax": False}},
+            "default_settings": {"call_params": {"softmax": False}},
             "metrics": [{"metric": "Time-Frequency AUC"}],
         },
     }

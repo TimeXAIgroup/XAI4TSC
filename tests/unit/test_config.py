@@ -16,7 +16,6 @@ from experiment_runner.config import (
     config_resolve,
     config_sanity_check,
     result_identities,
-    strip_runner_keys,
     validate_user_config,
 )
 
@@ -129,14 +128,14 @@ def test_config_resolve_drops_unknown_top_level_key(caplog):
 def test_config_resolve_injects_no_constructor_params():
     """Parameter defaults belong to the class, so resolve must not supply them."""
     user = _minimal_user_config()
-    user["explanation_config"]["explainers"] = [{"method": "Occlusion"}]
+    user["explanation_config"]["explainers"] = [{"explainer": "Occlusion"}]
     config = config_resolve(user, MASTER_CONFIG)
     section = config["explanation_config"]
     explainer = section["explainers"][0]
     # Resolve overlays default_settings onto every entry, and nothing beyond it:
     # none of Occlusion's own constructor parameters may arrive from master's
     # catalogue entry, since those defaults belong to the class.
-    assert set(explainer) == {"method"} | set(section["default_settings"]), (
+    assert set(explainer) == {"explainer"} | set(section["default_settings"]), (
         "master.yaml must not override the explainer's own defaults"
     )
 
@@ -155,10 +154,12 @@ def test_config_resolve_does_not_inherit_master_component_lists():
 @pytest.mark.unit
 def test_config_resolve_occlusion_user_value_preserved():
     user = _minimal_user_config()
-    user["explanation_config"]["explainers"] = [{"method": "Occlusion", "strides": 5}]
+    user["explanation_config"]["explainers"] = [
+        {"explainer": "Occlusion", "init_params": {"strides": 5}}
+    ]
     config = config_resolve(user, MASTER_CONFIG)
     explainer = config["explanation_config"]["explainers"][0]
-    assert explainer["strides"] == 5
+    assert explainer["init_params"] == {"strides": 5}
 
 
 @pytest.mark.unit
@@ -177,7 +178,7 @@ def _valid_config():
     cfg["train_config"]["models"] = [
         {"model": "FCN", "init_params": {"in_channels": 1}}
     ]
-    cfg["explanation_config"]["explainers"] = [{"method": "Integrated_Gradients"}]
+    cfg["explanation_config"]["explainers"] = [{"explainer": "Integrated_Gradients"}]
     return cfg
 
 
@@ -235,7 +236,7 @@ def test_config_sanity_check_accepts_a_dotted_loss_path():
 @pytest.mark.parametrize(
     ("section", "mapping", "key"),
     [
-        ("evaluation_config", "metric_class_params", "nr_samples"),
+        ("evaluation_config", "init_params", "nr_samples"),
         ("train_config", "hyperparams.loss_params", "pos_weight"),
     ],
 )
@@ -243,7 +244,7 @@ def test_a_free_form_mapping_keeps_the_keys_master_cannot_list(section, mapping,
     # master cannot enumerate the parameters of ~37 Quantus classes or of an
     # arbitrary torch loss, so filtering these two against it dropped whatever it
     # did not happen to list - silently, bar a warning. Measured before the fix:
-    # metric_class_params: {nr_samples: 7} resolved to master's five keys alone.
+    # init_params: {nr_samples: 7} resolved to master's five keys alone.
     cfg = _minimal_user_config()
     block = cfg[section].setdefault("default_settings", {})
     for part in mapping.split(".")[:-1]:
@@ -260,11 +261,9 @@ def test_a_free_form_mapping_keeps_the_keys_master_cannot_list(section, mapping,
 def test_master_still_defaults_the_keys_it_does_list_in_a_free_form_mapping():
     # Taking the user's mapping whole must not discard master's own entries.
     cfg = _minimal_user_config()
-    cfg["evaluation_config"]["default_settings"] = {
-        "metric_class_params": {"nr_samples": 7}
-    }
+    cfg["evaluation_config"]["default_settings"] = {"init_params": {"nr_samples": 7}}
     resolved = config_resolve(cfg, MASTER_CONFIG)
-    params = resolved["evaluation_config"]["default_settings"]["metric_class_params"]
+    params = resolved["evaluation_config"]["default_settings"]["init_params"]
     assert params["nr_samples"] == 7
     assert "normalise" in params, "master's declared defaults must survive"
 
@@ -280,7 +279,9 @@ def test_an_unknown_key_outside_a_free_form_mapping_is_still_dropped():
 @pytest.mark.unit
 def test_config_sanity_check_bad_explainer_raises():
     cfg = _valid_config()
-    cfg["explanation_config"]["explainers"] = [{"method": "NonExistentExplainer9999"}]
+    cfg["explanation_config"]["explainers"] = [
+        {"explainer": "NonExistentExplainer9999"}
+    ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     with pytest.raises(ValueError, match=r"(?i)nonexistentexplainer9999"):
         config_sanity_check(cfg)
@@ -291,17 +292,30 @@ def test_config_sanity_check_bad_explainer_raises():
     ("entry", "message"),
     [
         (
-            {"method": "Integrated_Gradients", "nsteps": 3},
-            "'nsteps' is not a known explainer entry key. Did you mean 'n_steps'?",
+            {"explainer": "Integrated_Gradients", "init_params": {"nsteps": 3}},
+            "'nsteps' is not a parameter of this explainer's constructor. "
+            "Did you mean 'n_steps'?",
         ),
         # Renamed to masks_per_batch: run with the default, the mask count and
         # with it every score would change.
         (
-            {"method": "FreqRISE", "domain": "fft", "batch_size": 8},
-            "'batch_size' is not a known explainer entry key",
+            {
+                "explainer": "FreqRISE",
+                "init_params": {"domain": "fft", "batch_size": 8},
+            },
+            "'batch_size' is not a parameter of this explainer's constructor",
+        ),
+        (
+            {"explainer": "Integrated_Gradients", "n_steps": 3},
+            "'n_steps' is not read at an entry's top level; parameters of this "
+            "explainer go under 'init_params'",
+        ),
+        (
+            {"explainer": "Integrated_Gradients", "bogus": 3},
+            "'bogus' is not a known explainer entry key",
         ),
     ],
-    ids=["typo", "renamed"],
+    ids=["typo", "renamed", "top-level", "unknown"],
 )
 def test_an_unknown_explainer_parameter_stops_the_run(entry, message):
     cfg = _valid_config()
@@ -315,7 +329,8 @@ def test_an_unknown_explainer_parameter_stops_the_run(entry, message):
 def test_a_misspelled_explainer_name_does_not_condemn_its_parameters():
     cfg = _valid_config()
     cfg["explanation_config"]["explainers"] = [
-        {"method": "Integrated_Gradient", "n_steps": 20}
+        {"explainer": "Integrated_Gradient", "init_params": {"n_steps": 20}},
+        {"explainer": "Integrated_Gradient", "n_steps": 20},
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     with pytest.raises(ValueError, match="integrated_gradients") as excinfo:
@@ -400,7 +415,7 @@ def test_sanity_check_loads_external_explainer_and_metric(ext_source, clean_regi
     cfg["general"]["allow_external_code"] = True
     cfg["explanation_config"]["explainers"] = [
         {
-            "method": "ExtExpl",
+            "explainer": "ExtExpl",
             "class_name": "ExtExplainer",
             "class_path": str(ext_source),
         }
@@ -691,7 +706,7 @@ def test_complete_config_is_silent(caplog):
     cfg = _minimal_user_config()
     cfg["data_config"]["datasets"] = [{"dataset": "GunPoint"}]
     cfg["train_config"]["models"] = [{"model": "FCN"}]
-    cfg["explanation_config"]["explainers"] = [{"method": "Occlusion"}]
+    cfg["explanation_config"]["explainers"] = [{"explainer": "Occlusion"}]
     cfg["evaluation_config"]["metrics"] = [{"metric": "Complexity"}]
 
     with caplog.at_level("WARNING", logger=_CFG_LOGGER):
@@ -705,9 +720,7 @@ def test_complete_config_is_silent(caplog):
 # Keys master may carry on a list entry that are NOT parameter defaults: either
 # the entry's identity, a structural block with no sensible default, or a value
 # the runner resolves before the class sees it.
-_STRUCTURAL_KEYS = frozenset(
-    {"method", "model", "metric", "base", "transform", "background_data"}
-)
+_STRUCTURAL_KEYS = frozenset({"base", "transform", "background_data"})
 
 
 @pytest.mark.unit
@@ -718,7 +731,7 @@ def test_master_list_entries_never_restate_a_code_default():
 
     master = yaml.safe_load(MASTER_CONFIG.read_text())
     sections = [
-        (master["explanation_config"]["explainers"], "method", EXPLAINERS),
+        (master["explanation_config"]["explainers"], "explainer", EXPLAINERS),
         (master["train_config"]["models"], "model", MODELS),
     ]
     offenders = []
@@ -729,7 +742,7 @@ def test_master_list_entries_never_restate_a_code_default():
             if cls is None:
                 continue
             params = inspect.signature(cls.__init__).parameters
-            for key, value in entry.items():
+            for key, value in (entry.get("init_params") or {}).items():
                 if key in _STRUCTURAL_KEYS or key not in params:
                     continue
                 default = params[key].default
@@ -779,7 +792,7 @@ def test_master_is_not_runnable():
     assert master["results_rel_path"] is None
 
 
-_ENTRY_LINE = re.compile(r"^\s*- (method|model|dataset): (\S.*?)\s*(?:#.*)?$")
+_ENTRY_LINE = re.compile(r"^\s*- (explainer|model|dataset): (\S.*?)\s*(?:#.*)?$")
 _LIST_ITEM = re.compile(r"^\s*- \w+:")
 # "#   key: value   description" - three or more spaces separate value from prose,
 # which a YAML scalar like "[1, 5]" never contains.
@@ -801,7 +814,7 @@ def test_master_documented_defaults_match_the_code():
     from xai4tsc.xai.explain import EXPLAINERS
 
     registries = {
-        "method": EXPLAINERS,
+        "explainer": EXPLAINERS,
         "model": MODELS,
         "dataset": SYNTHETIC_DATASETS,
     }
@@ -862,7 +875,7 @@ def _entry_config(**sections):
     cfg = _minimal_user_config()
     cfg["data_config"]["datasets"] = [{"dataset": "GunPoint"}]
     cfg["train_config"]["models"] = [{"model": "FCN"}]
-    cfg["explanation_config"]["explainers"] = [{"method": "Integrated_Gradients"}]
+    cfg["explanation_config"]["explainers"] = [{"explainer": "Integrated_Gradients"}]
     cfg["evaluation_config"]["metrics"] = [{"metric": "Complexity"}]
     for section, entries in sections.items():
         key = {
@@ -912,7 +925,7 @@ def test_metric_parameter_at_top_level_names_where_it_belongs(caplog):
     with caplog.at_level("WARNING", logger=_CFG_LOGGER):
         config_sanity_check(cfg)
 
-    assert "'metric_class_params'" in caplog.text
+    assert "'init_params'" in caplog.text
     assert "features_in_step" in caplog.text
 
 
@@ -946,10 +959,66 @@ def test_metric_name_case_mismatch_names_the_registered_spelling():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("section", "entries", "message"),
+    [
+        (
+            "explanation_config",
+            [{"method": "Integrated_Gradients"}],
+            "'method' was renamed to 'explainer'",
+        ),
+        (
+            "evaluation_config",
+            [
+                {
+                    "metric": "Pixel-Flipping",
+                    "metric_class_params": {"features_in_step": 2},
+                }
+            ],
+            "'metric_class_params' was renamed to 'init_params'",
+        ),
+        (
+            "evaluation_config",
+            [{"metric": "Pixel-Flipping", "metric_call_params": {"batch_size": 8}}],
+            "'metric_call_params' was renamed to 'call_params'",
+        ),
+        # An unknown model parameter would train a different network than asked.
+        (
+            "train_config",
+            [{"model": "FCN", "init_params": {"filter": [64, 128, 64]}}],
+            "'filter' is not a parameter of this model's constructor",
+        ),
+        (
+            "explanation_config",
+            [
+                {
+                    "explainer": "SIGN",
+                    "init_params": {
+                        "base": {
+                            "explainer": "Integrated_Gradients",
+                            "init_params": {"nsteps": 3},
+                        }
+                    },
+                }
+            ],
+            "init_params.base (Integrated_Gradients).init_params: 'nsteps'",
+        ),
+    ],
+    ids=["method", "metric_class_params", "metric_call_params", "model", "base"],
+)
+def test_old_and_unknown_keys_stop_the_run(section, entries, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        config_sanity_check(_entry_config(**{section: entries}))
+
+
+@pytest.mark.unit
 def test_nested_base_entry_is_validated_too():
     cfg = _entry_config(
         explanation_config=[
-            {"method": "SIGN", "base": {"method": "NotAnExplainer9999"}},
+            {
+                "explainer": "SIGN",
+                "init_params": {"base": {"explainer": "NotAnExplainer9999"}},
+            },
         ]
     )
 
@@ -960,7 +1029,9 @@ def test_nested_base_entry_is_validated_too():
 @pytest.mark.unit
 def test_sign_with_a_non_gradient_base_is_refused_before_training():
     cfg = _entry_config(
-        explanation_config=[{"method": "SIGN", "base": {"method": "Occlusion"}}]
+        explanation_config=[
+            {"explainer": "SIGN", "init_params": {"base": {"explainer": "Occlusion"}}}
+        ]
     )
 
     with pytest.raises(ValueError, match="not a GradientExplainer"):
@@ -975,7 +1046,11 @@ def test_default_settings_keys_and_runner_keys_are_accepted(caplog):
             {"dataset": "UEA", "max_samples": 5, "overrides": {"X": {"max_samples": 1}}}
         ],
         explanation_config=[
-            {"method": "Occlusion", "target": "label", "strides": 2},
+            {
+                "explainer": "Occlusion",
+                "target": "label",
+                "init_params": {"strides": 2},
+            },
         ],
         evaluation_config=[
             {"metric": "Complexity", "animate": True, "animate_fps": 3},
@@ -993,7 +1068,7 @@ def test_default_settings_keys_and_runner_keys_are_accepted(caplog):
 def test_all_problems_are_reported_in_one_run(caplog):
     cfg = _entry_config(
         train_config=[{"model": "FCN", "bogus_model_key": 1}],
-        explanation_config=[{"method": "Integrated_Gradients", "nsteps": 3}],
+        explanation_config=[{"explainer": "Integrated_Gradients", "nsteps": 3}],
         evaluation_config=[{"metric": "Nope9999"}, {"metric": "Alsonope9999"}],
     )
 
@@ -1095,16 +1170,16 @@ def test_channel_first_is_a_settable_call_param():
     # hand the axis order back to Quantus to guess.
     defaults = config_resolve(_minimal_user_config(), MASTER_CONFIG)[
         "evaluation_config"
-    ]["default_settings"]["metric_call_params"]
+    ]["default_settings"]["call_params"]
     assert defaults["channel_first"] is True
 
     user = _minimal_user_config()
     user["evaluation_config"]["default_settings"] = {
-        "metric_call_params": {"channel_first": False}
+        "call_params": {"channel_first": False}
     }
     overridden = config_resolve(user, MASTER_CONFIG)["evaluation_config"][
         "default_settings"
-    ]["metric_call_params"]
+    ]["call_params"]
     assert overridden["channel_first"] is False
 
 
@@ -1237,7 +1312,7 @@ def test_unknown_sample_type_is_refused_naming_the_cost():
     """
     cfg = _entry_config(
         explanation_config=[
-            {"method": "Integrated_Gradients", "samples": {"type": "indx"}}
+            {"explainer": "Integrated_Gradients", "samples": {"type": "indx"}}
         ]
     )
 
@@ -1253,7 +1328,7 @@ def test_unknown_sample_type_is_refused_naming_the_cost():
 def test_unknown_visualization_type_is_refused_before_training():
     cfg = _entry_config(
         explanation_config=[
-            {"method": "Integrated_Gradients", "visualization_type": ["pionts"]}
+            {"explainer": "Integrated_Gradients", "visualization_type": ["pionts"]}
         ]
     )
 
@@ -1265,14 +1340,14 @@ def test_unknown_visualization_type_is_refused_before_training():
 def test_a_single_visualization_type_string_is_checked_as_one_style():
     ok = _entry_config(
         explanation_config=[
-            {"method": "Integrated_Gradients", "visualization_type": "bar"}
+            {"explainer": "Integrated_Gradients", "visualization_type": "bar"}
         ]
     )
     assert config_sanity_check(ok) is True
 
     bad = _entry_config(
         explanation_config=[
-            {"method": "Integrated_Gradients", "visualization_type": "pionts"}
+            {"explainer": "Integrated_Gradients", "visualization_type": "pionts"}
         ]
     )
     with pytest.raises(ValueError, match=r"got 'pionts'"):
@@ -1284,7 +1359,7 @@ def test_a_single_visualization_type_string_is_checked_as_one_style():
 def test_documented_sample_types_are_accepted(sample_type):
     samples = {"type": sample_type, "indices": [0], "count": 3}
     cfg = _entry_config(
-        explanation_config=[{"method": "Integrated_Gradients", "samples": samples}]
+        explanation_config=[{"explainer": "Integrated_Gradients", "samples": samples}]
     )
 
     assert config_sanity_check(cfg) is True
@@ -1304,7 +1379,7 @@ def test_malformed_sample_selection_is_refused(samples, expected):
     # The bound itself needs the test split, which config validation cannot see;
     # these are the parts that are checkable without any data.
     cfg = _entry_config(
-        explanation_config=[{"method": "Integrated_Gradients", "samples": samples}]
+        explanation_config=[{"explainer": "Integrated_Gradients", "samples": samples}]
     )
 
     with pytest.raises(ValueError, match=expected):
@@ -1318,7 +1393,7 @@ def test_split_and_sample_problems_share_one_report(caplog):
     cfg = _entry_config(
         data_config=[{"dataset": "GunPoint", "train_split": 0.9, "val_split": 0.5}],
         explanation_config=[
-            {"method": "Integrated_Gradients", "samples": {"type": "indx"}}
+            {"explainer": "Integrated_Gradients", "samples": {"type": "indx"}}
         ],
     )
 
@@ -1421,9 +1496,9 @@ def test_reserved_call_params_key_is_rejected():
     """`device` is already explain()'s third positional; setting it would raise."""
     from xai4tsc.xai.explain import EXPLAINERS
 
-    entry = {"method": "Integrated_Gradients", "call_params": {"device": "cuda"}}
+    entry = {"explainer": "Integrated_Gradients", "call_params": {"device": "cuda"}}
     issues = ConfigIssues()
-    _validate_entry(entry, "method", "e[0]", {}, EXPLAINERS, issues, True)
+    _validate_entry(entry, "explainer", "e[0]", {}, EXPLAINERS, issues, True)
 
     assert any("supplied by the framework" in e for e in issues.errors)
 
@@ -1433,9 +1508,9 @@ def test_reserved_call_params_key_is_rejected():
 def test_call_params_on_a_catch_all_explain_needs_the_flag(allow):
     from xai4tsc.xai.explain import EXPLAINERS
 
-    entry = {"method": "Integrated_Gradients", "call_params": {"scale": 3}}
+    entry = {"explainer": "Integrated_Gradients", "call_params": {"scale": 3}}
     issues = ConfigIssues()
-    _validate_entry(entry, "method", "e[0]", {}, EXPLAINERS, issues, allow)
+    _validate_entry(entry, "explainer", "e[0]", {}, EXPLAINERS, issues, allow)
 
     assert bool(issues.errors) is (not allow)
 
@@ -1457,8 +1532,8 @@ def test_a_catch_all_explainer_constructor_needs_the_flag(allow):
 
     issues = ConfigIssues()
     _validate_entry(
-        {"method": "K", "foo": 7},
-        "method",
+        {"explainer": "K", "init_params": {"foo": 7}},
+        "explainer",
         "e[0]",
         {},
         {"k": _KwargsInit},
@@ -1477,10 +1552,10 @@ def test_metric_params_are_checked_against_the_quantus_class():
 
     issues = ConfigIssues()
     _validate_entry(
-        {"metric": "Complexity", "metric_class_params": {"disable_warnings": True}},
+        {"metric": "Complexity", "init_params": {"disable_warnings": True}},
         "metric",
         "m[0]",
-        {"metric_class_params": {}},
+        {"init_params": {}},
         METRICS,
         issues,
         False,
@@ -1489,10 +1564,10 @@ def test_metric_params_are_checked_against_the_quantus_class():
 
     issues = ConfigIssues()
     _validate_entry(
-        {"metric": "Complexity", "metric_class_params": {"disable_warnigns": True}},
+        {"metric": "Complexity", "init_params": {"disable_warnigns": True}},
         "metric",
         "m[0]",
-        {"metric_class_params": {}},
+        {"init_params": {}},
         METRICS,
         issues,
         False,
@@ -1551,127 +1626,6 @@ def test_every_shipped_config_is_free_of_unverifiable_parameters(cfg_path):
 
     _validate_entries(cfg, issues)
     assert not issues.errors, f"{cfg_path.name}: {issues.errors}"
-
-
-# ── the runner's own entry keys never reach a constructor ─────────────────────
-
-
-@pytest.mark.unit
-def test_strip_runner_keys_removes_the_structural_keys():
-    cfg = config_resolve(
-        yaml.safe_load((_RUNNER / "configs/example.yaml").read_text()), MASTER_CONFIG
-    )
-    entry = dict(cfg["explanation_config"]["explainers"][0], seed=12345)
-
-    stripped = strip_runner_keys(entry, entry["method"], cfg)
-
-    assert set(stripped) == {"seed"}, (
-        "only the derived seed is a constructor parameter here"
-    )
-
-
-@pytest.mark.unit
-def test_strip_runner_keys_keeps_a_key_the_class_declares():
-    """An explainer may legitimately name a parameter the runner also uses."""
-    from experiment_runner.lookups import EXPLAINERS
-
-    from xai4tsc.xai.base import ExplainerBase
-
-    class _TakesSamples(ExplainerBase):
-        explanation_type = "feature_attribution"
-
-        def __init__(self, samples=None):
-            self.samples = samples
-
-        def explain(self, model, exp, device, targets, **kwargs):
-            return None
-
-    EXPLAINERS["takessamples"] = _TakesSamples
-    try:
-        cfg = {"explanation_config": {"default_settings": {"samples": {}}}}
-        stripped = strip_runner_keys(
-            {"method": "TakesSamples", "samples": {"type": "index"}},
-            "TakesSamples",
-            cfg,
-        )
-    finally:
-        EXPLAINERS.pop("takessamples", None)
-
-    assert "samples" in stripped
-    assert "method" not in stripped
-
-
-@pytest.mark.unit
-def test_strip_runner_keys_descends_into_a_wrapper_base():
-    cfg = {"explanation_config": {"default_settings": {"target": None}}}
-    stripped = strip_runner_keys(
-        {
-            "method": "SIGN",
-            "target": "predicted",
-            "seed": 7,
-            "base": {
-                "method": "Integrated_Gradients",
-                "target": "predicted",
-                "n_steps": 8,
-            },
-        },
-        "SIGN",
-        cfg,
-    )
-
-    assert stripped == {
-        "seed": 7,
-        "base": {"method": "Integrated_Gradients", "n_steps": 8},
-    }, "a wrapper pops `method` off its base to build it, so that one stays"
-
-
-@pytest.mark.unit
-def test_a_catch_all_constructor_receives_only_configured_parameters():
-    """
-    What R57 was: `dict_to_args` hands a VAR_KEYWORD constructor the whole entry.
-
-    Without the strip this explainer would be built with `method`, `target` and
-    `samples` as if they had been configured for it.
-    """
-    from experiment_runner.explain import build_explainer
-    from experiment_runner.lookups import EXPLAINERS
-
-    from xai4tsc.xai.base import ExplainerBase
-
-    class _KwargsInit(ExplainerBase):
-        explanation_type = "feature_attribution"
-
-        def __init__(self, **kwargs):
-            self.seen = kwargs
-
-        def explain(self, model, exp, device, targets, **kwargs):
-            return None
-
-    EXPLAINERS["kwargsinit"] = _KwargsInit
-    try:
-        entry = {
-            "method": "KwargsInit",
-            "target": "predicted",
-            "samples": {"type": "index"},
-            "save_exp_values": False,
-            "my_option": 7,
-        }
-        cfg = {
-            "explanation_config": {
-                "default_settings": {
-                    "target": None,
-                    "samples": None,
-                    "save_exp_values": None,
-                }
-            }
-        }
-        instance = build_explainer(
-            "KwargsInit", strip_runner_keys(entry, "KwargsInit", cfg)
-        )
-    finally:
-        EXPLAINERS.pop("kwargsinit", None)
-
-    assert instance.seen == {"my_option": 7}
 
 
 @pytest.mark.unit

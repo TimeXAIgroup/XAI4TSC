@@ -744,7 +744,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                                 data=test_data[class_indices],
                                                 labels=class_labels,
                                                 call_params=metric_config[
-                                                    "metric_call_params"
+                                                    "call_params"
                                                 ],
                                                 device=device,
                                                 seed=class_seed,
@@ -777,9 +777,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                             explanation=explanation,
                                             data=exp_data,
                                             labels=test_labels[explanation.indices],
-                                            call_params=metric_config[
-                                                "metric_call_params"
-                                            ],
+                                            call_params=metric_config["call_params"],
                                             device=device,
                                             seed=metric_seed,
                                         )

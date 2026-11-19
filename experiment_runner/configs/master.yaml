@@ -332,42 +332,45 @@ explanation_config:
       indices: [0]          # Used when type = "index"
       count: 5              # Used when type = "random"
     save_exp_values: false  # true = save exp_values, indices, labels as .npy
-  explainers:               # REQUIRED. List of {method: <name>, ...} entries.
-                            # Each method's parameters are listed below with the default the
-                            # class itself uses; give only what you want to change. Wrapper
-                            # methods nest their base method under 'base'.
-                            # An entry's top-level keys are the explainer's constructor
-                            # arguments. Options a method takes per call instead go in a
-                            # nested 'call_params' block: these are passed to explain() and
-                            # recorded on the explanation, so the metrics that re-explain
-                            # reproduce the same call. No built-in explainer reads one.
-                            # A top-level key the method does not take is a config error,
-                            # so a misspelled or renamed parameter never runs on its default.
-    - method: Guided_Backpropagation
-    - method: Deconvolution
-    - method: Integrated_Gradients
-                            # params (defaults from IntegratedGradientsExplainer):
+  explainers:               # REQUIRED. List of {explainer: <name>, ...} entries.
+                            # An entry's 'init_params' are the explainer's constructor
+                            # arguments; each method's are listed below with the default the
+                            # class itself uses, so give only what you want to change.
+                            # Options a method takes per call go in 'call_params' instead:
+                            # these are passed to explain() and recorded on the explanation,
+                            # so the metrics that re-explain reproduce the same call. No
+                            # built-in explainer reads one. The other keys of an entry
+                            # (target, samples, ...) are runner settings and override
+                            # default_settings above. A wrapper names the explainer it wraps
+                            # as 'base' in its init_params, in the same entry shape.
+                            # A key the explainer does not take is a config error, so a
+                            # misspelled or renamed parameter never runs on its default.
+    - explainer: Guided_Backpropagation
+    - explainer: Deconvolution
+    - explainer: Integrated_Gradients
+                            # init_params (defaults from IntegratedGradientsExplainer):
                             #   multiply_by_inputs: true   multiply by (input - baseline)
                             #   n_steps: 50                steps along the integration path
                             #   integration_method: "gausslegendre"   quadrature rule; also
                             #     riemann_trapezoid / riemann_middle / riemann_right / riemann_left
                             #   baselines: 0               reference input for the baseline
                             #   internal_batch_size: null   batch size Captum uses internally
-    - method: DeepLift
-                            # params (defaults from DeepLiftExplainer):
+    - explainer: DeepLift
+                            # init_params (defaults from DeepLiftExplainer):
                             #   multiply_by_inputs: true   matches the original DeepLIFT paper
                             #   eps: 1.0e-10               numerical stability constant
-    - method: Occlusion
-                            # params (defaults from OcclusionExplainer):
+    - explainer: Occlusion
+                            # init_params (defaults from OcclusionExplainer):
                             #   window_shape: null         [channels, timesteps] patch size;
                             #     null is normalised to [1, 5]
                             #   strides: 1                 sliding-window step; must not exceed
                             #     any dimension of window_shape
                             #   baseline: 0                value filling the occluded region
-    - method: TSHAP         # exact 2-player Shapley over time windows (Le Nguyen & Ifrim 2025)
-      background_data: train_set    # runner selector resolved to an ndarray before the
+    - explainer: TSHAP      # exact 2-player Shapley over time windows (Le Nguyen & Ifrim 2025)
+      init_params:
+        background_data: train_set  # runner selector resolved to an ndarray before the
                                     #   explainer sees it: train_set | test_set | val_set
-                            # params (defaults from TSHAPExplainer):
+                            # init_params (defaults from TSHAPExplainer):
                             #   window_length: 0.1         float in (0,1] = fraction of T, or int
                             #   stride: 5                  Shapley every `stride` window start,
                             #     interpolated in between
@@ -383,23 +386,27 @@ explanation_config:
                             #     generator is rebuilt per call, so repeated explanations agree
                             #   batch_size: null           series per forward pass over the masked
                             #     variants (~2 T / stride per sample); null = one pass
-    - method: SIGN          # wrapper: extends a gradient method with the SIGN rule
+    - explainer: SIGN       # wrapper: extends a gradient method with the SIGN rule
                             #   (Gumpfer et al. 2023)
-      base:                 # REQUIRED: the gradient method SIGN wraps, with its own params
-        method: Integrated_Gradients
-        multiply_by_inputs: false   # REQUIRED: SIGN replaces "x input" with "x sign(input)",
-                                    #   so the base must emit the raw gradient
-                            # params (defaults from SIGNExplainer):
+      init_params:
+        base:               # REQUIRED: the gradient method SIGN wraps, with its own params
+          explainer: Integrated_Gradients
+          init_params:
+            multiply_by_inputs: false   # REQUIRED: SIGN replaces "x input" with
+                                        #   "x sign(input)", so the base must emit
+                                        #   the raw gradient
+                            # init_params (defaults from SIGNExplainer):
                             #   mu: 0.0                    sign threshold: input < mu -> -1, else +1
-    - method: FreqRISE      # frequency-masking perturbation attribution (Brüsch et al. 2025)
-      domain: stft          # "fft" (real FFT -> FREQUENCY) or "stft" (-> TIME_FREQUENCY)
-      transform:            # REQUIRED for domain=stft; must be omitted for domain=fft, which
-        name: stft          #   attaches its own rFFT transform
-        params:
-          n_fft: 64
-          win_length: 64
-          hop_length: 32
-                            # params (defaults from FreqRISEExplainer):
+    - explainer: FreqRISE   # frequency-masking perturbation attribution (Brüsch et al. 2025)
+      init_params:
+        domain: stft        # "fft" (real FFT -> FREQUENCY) or "stft" (-> TIME_FREQUENCY)
+        transform:          # REQUIRED for domain=stft; must be omitted for domain=fft, which
+          name: stft        #   attaches its own rFFT transform
+          params:
+            n_fft: 64
+            win_length: 64
+            hop_length: 32
+                            # init_params (defaults from FreqRISEExplainer):
                             #   masks_per_batch: 10        masks per forward pass
                             #   num_batches: 300           mask batches to average over
                             #   num_cells: 8               coarse mask-grid resolution;
@@ -413,40 +420,44 @@ explanation_config:
                             #     that re-explains in chunks (Quantus batches at 64) matches the
                             #     attribution it scores only while the explained samples fit one
                             #     chunk. Vary the seed or raise num_batches to see estimator spread
-    - method: Frequency     # explanation-space wrapper: lifts a base method's relevance into
+    - explainer: Frequency  # explanation-space wrapper: lifts a base method's relevance into
                             #   the frequency domain (Rezaei & Liu 2024)
-      base:                 # REQUIRED: the time-domain attributor to lift, with its own params
-        method: Integrated_Gradients
-      transform:            # defaults to the full FFT when omitted
-        name: fft
-        params: {}
-    - method: TimeFrequency # explanation-space wrapper: lifts into the time-frequency domain
-      base:
-        method: Guided_Backpropagation
-      transform:            # REQUIRED: there is no sensible default window
-        name: stft
-        params:
-          n_fft: 64
-          win_length: 64
-          hop_length: 32
-    - method: Random_Frequency      # uniform-random baseline in the frequency domain, as a
+      init_params:
+        base:               # REQUIRED: the time-domain attributor to lift, with its own params
+          explainer: Integrated_Gradients
+        transform:          # defaults to the full FFT when omitted
+          name: fft
+          params: {}
+    - explainer: TimeFrequency # explanation-space wrapper: lifts into the time-frequency domain
+      init_params:
+        base:
+          explainer: Guided_Backpropagation
+        transform:          # REQUIRED: there is no sensible default window
+          name: stft
+          params:
+            n_fft: 64
+            win_length: 64
+            hop_length: 32
+    - explainer: Random_Frequency   # uniform-random baseline in the frequency domain, as a
                                     #   sanity check for metrics
-      transform:
-        name: fft
-        params: {}
-                            # params (defaults from RandomFrequencyExplainer):
+      init_params:
+        transform:
+          name: fft
+          params: {}
+                            # init_params (defaults from RandomFrequencyExplainer):
                             #   seed: 0xDEADBEEF           seed for the relevance draw, rebuilt per
                             #     call, so the same seed always gives the same map. The draw reads
                             #     only the shape of the data, never its values, so vary the seed to
                             #     get a different baseline
-    - method: Random_TimeFrequency  # uniform-random baseline in the time-frequency domain
-      transform:            # REQUIRED time-frequency transform
-        name: stft
-        params:
-          n_fft: 64
-          win_length: 64
-          hop_length: 32
-                            # params (defaults from RandomTimeFreqExplainer):
+    - explainer: Random_TimeFrequency # uniform-random baseline in the time-frequency domain
+      init_params:
+        transform:          # REQUIRED time-frequency transform
+          name: stft
+          params:
+            n_fft: 64
+            win_length: 64
+            hop_length: 32
+                            # init_params (defaults from RandomTimeFreqExplainer):
                             #   seed: 0xDEADBEEF           seed for the relevance draw, rebuilt per
                             #     call, so the same seed always gives the same map. The draw reads
                             #     only the shape of the data, never its values, so vary the seed to
@@ -454,13 +465,13 @@ explanation_config:
 
 evaluation_config:
   default_settings:
-    metric_class_params:
+    init_params:
       normalise: true
       abs: true
       disable_warnings: true
       display_progressbar: true
       return_aggregate: true
-    metric_call_params:
+    call_params:
       # softmax:            # whether the metric sees probabilities or raw logits when it
                             # re-queries the model. Left out, it follows the model's
                             # output_activation: true for "softmax", false for "sigmoid", whose
@@ -478,9 +489,9 @@ evaluation_config:
                             # unknown one is a config error.
                             # Each metric's parameters are listed below with the value the
                             # metric's own class defaults to. To SET one, nest it under
-                            # 'metric_class_params' (constructor) or 'metric_call_params'
-                            # (call time) on the entry or in default_settings above -
-                            # a parameter written at an entry's top level is not read.
+                            # 'init_params' (constructor) or 'call_params' (call time) on
+                            # the entry or in default_settings above - a parameter written
+                            # at an entry's top level is not read.
                             # Explanation domains: the Quantus metrics are grouped by
                             # what they read. 'Complexity', 'Effective Complexity' and
                             # 'Sparseness' read the attribution alone and so score a
@@ -493,159 +504,159 @@ evaluation_config:
                             #   animate: false        write a GIF of the perturbation curve;
                             #     only the perturbation metrics implement it, others warn
                             #   animate_sample: 0     index within the explained samples
-                            #   animate_fps: 2        frames per second
+                            #   animate_fps: 10       frames per second
     - metric: AUC
     - metric: Attribution Localisation
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   weighted: false                weight attributions by their magnitude
                             #   max_size: 1.0                  max fraction of input area considered as "region"
                             #   positive_attributions: false   only consider positive attribution values
     - metric: Avg-Sensitivity
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_samples: 200    number of perturbation samples
                             #   lower_bound: 0.2   radius of the perturbation ball
     - metric: Completeness
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   perturb_baseline: "black"   baseline for perturbed features: black, white, mean, random
     - metric: Complexity    # attribution-only: scores any explanation domain
     - metric: Consistency
     - metric: Continuity Test
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_steps: 28                number of perturbation steps along the translation path
                             #   perturb_baseline: "black"   baseline for perturbed region
     - metric: Effective Complexity 
                             # attribution-only: scores any explanation domain
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   eps: 1.0e-5   threshold below which an attribution is considered zero
     - metric: Efficient MPRT
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   layer_order: "bottom_up"   layer traversal order: bottom_up or top_down
                             #   seed: 42                   random seed for weight randomisation
                             #   skip_layers: true          skip layers without learnable parameters
     - metric: Faithfulness Correlation
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_runs: 100                number of random subset samples
                             #   subset_size: 0.05           fraction of series length T (converted to int at runtime)
                             #   perturb_baseline: "black"   value used to replace perturbed features
     - metric: Faithfulness Estimate
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   features_in_step: 1         number of features perturbed per step
                             #   perturb_baseline: "black"   value used to replace perturbed features
     - metric: Focus
     - metric: IROF
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   segmentation_method: "slic"   segmentation algorithm: slic or patches
                             #   perturb_baseline: "mean"      baseline for occluded segments
     - metric: Infidelity
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   loss_func: "mse"            loss between perturbed and original predictions: mse or cross_entropy
                             #   n_perturb_samples: 10       number of random perturbation vectors
                             #   perturb_baseline: "black"   baseline for perturbed region
     - metric: InputInvariance
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   input_shift: -1   constant added to the input (tests shift-invariance of attributions)
     - metric: Local Lipschitz Estimate
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_samples: 200     number of perturbation samples
                             #   perturb_mean: 0.0   mean of Gaussian perturbation
                             #   perturb_std: 0.1    standard deviation of Gaussian perturbation
     - metric: MPRT
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   layer_order: "top_down"   layer traversal order: top_down or bottom_up
                             #   seed: 42                  random seed for weight randomisation
                             #   skip_layers: false        skip layers without learnable parameters
     - metric: Max-Sensitivity
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_samples: 200    number of perturbation samples
                             #   lower_bound: 0.2   radius of the perturbation ball
     - metric: Monotonicity-Arya
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   features_in_step: 1         number of features added per step
                             #   perturb_baseline: "black"   baseline for masked features
     - metric: Monotonicity-Nguyen
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   features_in_step: 1         number of features added per step
                             #   perturb_baseline: "black"   baseline for masked features
     - metric: NonSensitivity
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   eps: 1.0e-5                 threshold: features with attribution below eps are "non-sensitive"
                             #   features_in_step: 1         number of features perturbed per step
                             #   perturb_baseline: "black"   baseline for perturbed features
     - metric: Pixel-Flipping
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   features_in_step: 1         number of features flipped per step (higher = coarser curve)
                             #   perturb_baseline: "black"   value substituted for flipped features
     - metric: Pointing Game
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   weighted: false   weight hits by attribution magnitude
     - metric: ROAD
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   noise: 0.01   noise level added when replacing removed features
     - metric: Random Logit
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   num_classes: 1000   total number of output classes; set it to your dataset's
                             #   seed: 42            random seed for logit selection
     - metric: Region Segmentation
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   patch_size: 8               side length of each patch region (in timesteps for 1-D input)
                             #   order: "morf"               evaluation order: morf (most-relevant-first) or lerf
                             #   regions_evaluation: 100     number of regions to evaluate
                             #   perturb_baseline: "black"   baseline for occluded regions
     - metric: Relative Input Stability
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_samples: 200   number of perturbed input samples
                             #   eps_min: 1.0e-6   minimum denominator value to avoid division by zero
     - metric: Relative Output Stability
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_samples: 200   number of perturbed input samples
                             #   eps_min: 1.0e-6   minimum denominator value to avoid division by zero
     - metric: Relative Representation Stability
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   nr_samples: 200   number of perturbed input samples
                             #   eps_min: 1.0e-6   minimum denominator value to avoid division by zero
     - metric: Relevance Mass Accuracy
     - metric: Relevance Rank Accuracy
     - metric: Selectivity
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   patch_size: 8               side length of each patch occluded per step (in timesteps)
                             #   perturb_baseline: "black"   value substituted for occluded features
     - metric: SensitivityN
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   n_max_percentage: 0.8       maximum fraction of features to include in subset
                             #   features_in_step: 1         number of features added per step
                             #   perturb_baseline: "black"   baseline for non-selected features
     - metric: Smooth MPRT
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   layer_order: "bottom_up"   layer traversal order
                             #   seed: 42                   random seed for weight randomisation
                             #   nr_samples: 50             number of noise samples for smoothing
                             #   noise_magnitude: 0.1       magnitude of Gaussian noise added to weights
     - metric: Sparseness                  # attribution-only: scores any explanation domain
     - metric: Sufficiency
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   threshold: 0.6                fraction of features considered "sufficient" for classification
                             #   distance_func: "seuclidean"   distance function for comparing predictions: seuclidean, cosine, etc.
     - metric: Top-K Intersection
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   k: 0.1                     fraction of series length T (converted to int at runtime)
                             #   concept_influence: false   weight intersection by concept influence scores
     - metric: Frequency Perturbation       # frequency pixel-flipping; needs a FREQUENCY explainer
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   features_in_step: 1            frequency coefficients perturbed per step
                             #   perturb_baseline: 0.0          value perturbed coefficients are set to
                             #   return_aoc_per_sample: false   true = per-sample AOC (1 - AUC/steps); false = raw curves
     - metric: Time-Frequency Perturbation  # STFT pixel-flipping; needs a TIME_FREQUENCY explainer
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   features_in_step: 5
                             #   perturb_baseline: 0.0
                             #   return_aoc_per_sample: false
     - metric: Time-Frequency Perturbation Gaussian  # softer, Gaussian-smeared TF perturbation
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   features_in_step: 5
                             #   perturb_baseline: 0.0
                             #   return_aoc_per_sample: false
+                            #   sigma: [5.0, 1.0]        Gaussian kernel std (frequency, time)
     - metric: Time-Frequency AUC
-                            # params (set via metric_class_params):
+                            # init_params:
                             #   return_aggregate: true   true = mean AUC over valid samples; false = per-sample list
                             #   abs_attribution: true    rank by attribution magnitude (false = signed value)
-                            #   sigma: [5.0, 1.0]        Gaussian kernel std (frequency, time)

@@ -400,7 +400,7 @@ def _cfg(explainer_method, metric_name):
     return {
         "general": {},
         "train_config": {"models": [{"model": "FCN"}]},
-        "explanation_config": {"explainers": [{"method": explainer_method}]},
+        "explanation_config": {"explainers": [{"explainer": explainer_method}]},
         "evaluation_config": {"metrics": [{"metric": metric_name}]},
     }
 

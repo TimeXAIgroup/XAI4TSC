@@ -158,51 +158,21 @@ def _perturbation_curve(
     return result
 
 
-def _render_animation(
-    metric: object,
-    animation_cls: type,
-    model: nn.Module,
-    x_batch: np.ndarray,
-    y_batch: np.ndarray,
-    a_batch: np.ndarray,
-    save_path: Path | str,
-    sample: int,
-    fps: int,
-) -> Path:
-    """Collect frames for one sample and save a perturbation GIF (shared by metrics)."""
-    if metric.transform is None:
-        raise ValueError(
-            f"{type(metric).__name__} requires a transform to animate; none set."
-        )
-    _, frames = _perturbation_curve(
-        model,
-        x_batch,
-        y_batch,
-        a_batch,
-        metric.transform,
-        features_in_step=metric.features_in_step,
-        perturb_func=metric._perturb_func(),
-        return_aoc=False,
-        collect_frames=True,
-        frame_sample=sample,
-    )
-    return animation_cls(frames).save(save_path, fps=fps)
-
-
 class PerturbationEvaluator(EvaluatorBase, ABC):
     """
     Shared base for domain perturbation-curve metrics (frequency / time-frequency).
 
     Subclasses declare :attr:`required_domains`, a default ``features_in_step``
     (:attr:`_default_features_in_step`), and supply a :meth:`_perturb_func` and a
-    :meth:`_animation_cls`. The domain ``transform`` is read from the explanation at
-    evaluation time, or taken from the constructor for :meth:`animate`.
+    :meth:`_animation_cls`. :meth:`evaluate` and :meth:`animate` take the same
+    inputs and read the domain ``transform`` from the explanation unless the
+    constructor sets one.
 
     Parameters
     ----------
     transform : DomainTransform, optional
-        Domain transform. Usually left ``None`` for scoring (read from the
-        explanation) and set explicitly only for :meth:`animate`.
+        Domain transform. Usually left ``None``, so it is read from the
+        explanation; a transform set here takes precedence.
     features_in_step : int, optional
         Number of coefficients perturbed per step; falls back to
         :attr:`_default_features_in_step` when ``None``.
@@ -280,15 +250,7 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
         list
             Per-sample perturbation curves, or per-sample AOC scores.
         """
-        transform = (
-            self.transform if self.transform is not None else explanation.transform
-        )
-        if transform is None:
-            raise ValueError(
-                f"{type(self).__name__} requires a domain transform; none was "
-                "available on the explanation."
-            )
-        a_batch = self.real_attribution(explanation.exp_values)
+        transform, a_batch = self._transform_and_attribution(explanation)
         return _perturbation_curve(
             model,
             data,
@@ -301,12 +263,45 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
             batch_size=batch_size,
         )
 
+    def _transform_and_attribution(
+        self, explanation: Explanation
+    ) -> tuple[DomainTransform, np.ndarray]:
+        """
+        Return the domain transform and the real-valued attribution to rank by.
+
+        Parameters
+        ----------
+        explanation : Explanation
+            Supplies the attribution and, unless the constructor set one, the
+            transform.
+
+        Returns
+        -------
+        tuple
+            ``(transform, attribution)``; complex attributions are reduced to
+            magnitude.
+
+        Raises
+        ------
+        ValueError
+            If neither the constructor nor the explanation has a transform.
+        """
+        transform = (
+            self.transform if self.transform is not None else explanation.transform
+        )
+        if transform is None:
+            raise ValueError(
+                f"{type(self).__name__} requires a domain transform; none was "
+                "available on the explanation."
+            )
+        return transform, self.real_attribution(explanation.exp_values)
+
     def animate(
         self,
         model: nn.Module,
-        x_batch: np.ndarray,
-        y_batch: np.ndarray,
-        a_batch: np.ndarray,
+        explanation: Explanation,
+        data: np.ndarray,
+        labels: np.ndarray,
         save_path: Path | str,
         sample: int = 0,
         fps: int = 20,
@@ -314,13 +309,20 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
         """
         Render one sample's perturbation process as a GIF (does not affect scoring).
 
+        Takes the same inputs as :meth:`evaluate`, so the evaluator that scored an
+        explanation can animate it.
+
         Parameters
         ----------
         model : torch.nn.Module
             Any module returning logits.
-        x_batch, y_batch, a_batch : np.ndarray
-            Time-domain inputs, target classes, and attributions (complex
-            attributions are reduced to magnitude).
+        explanation : Explanation
+            Supplies the attribution and, unless the constructor set one, the
+            domain transform.
+        data : np.ndarray
+            Time-domain inputs ``(B, C, T)``.
+        labels : np.ndarray
+            Target class index per sample.
         save_path : Path or str
             Output GIF path (a ``.gif`` suffix is enforced).
         sample : int
@@ -332,18 +334,26 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
         -------
         Path
             The written GIF path.
+
+        Raises
+        ------
+        ValueError
+            If neither the constructor nor the explanation has a transform.
         """
-        return _render_animation(
-            self,
-            self._animation_cls(),
+        transform, a_batch = self._transform_and_attribution(explanation)
+        _, frames = _perturbation_curve(
             model,
-            x_batch,
-            y_batch,
+            data,
+            labels,
             a_batch,
-            save_path,
-            sample,
-            fps,
+            transform,
+            features_in_step=self.features_in_step,
+            perturb_func=self._perturb_func(),
+            return_aoc=False,
+            collect_frames=True,
+            frame_sample=sample,
         )
+        return self._animation_cls()(frames).save(save_path, fps=fps)
 
 
 class FrequencyEvaluator(PerturbationEvaluator):

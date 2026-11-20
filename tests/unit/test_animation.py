@@ -18,6 +18,7 @@ from xai4tsc.utils.animation import (
     FrequencyPerturbationAnimation,
     TimeFrequencyPerturbationAnimation,
 )
+from xai4tsc.xai import Explanation
 
 
 @pytest.fixture(autouse=True)
@@ -104,16 +105,31 @@ def test_timefrequency_animation_writes_gif_and_enforces_suffix(tmp_path):
 # ── metric.animate() ──────────────────────────────────────────────────────────
 
 
+def _explanation(data, attribution, transform):
+    """Build an explanation with what animate() reads: attribution and transform."""
+    return Explanation(
+        explainer=None,
+        explanation_type="feature_attribution",
+        exp_values=attribution,
+        data=data,
+        labels=None,
+        indices=np.arange(len(data)),
+        encoder=None,
+        meta={},
+        transform=transform,
+    )
+
+
 @pytest.mark.unit
 def test_frequency_metric_animate(tmp_path):
     data = np.random.default_rng(7).standard_normal((2, 1, 32)).astype(np.float32)
     labels = np.array([0, 1], dtype=np.int64)
     model = _TinyNet(1, 32, 2).eval()
-    metric = METRICS["Frequency Perturbation"](
-        transform=RFFTransform(), features_in_step=3
-    )
+    # The transform comes from the explanation, as for evaluate().
+    metric = METRICS["Frequency Perturbation"](features_in_step=3)
     a = np.abs(RFFTransform().forward(torch.as_tensor(data)).numpy())
-    out = metric.animate(model, data, labels, a, tmp_path / "f.gif", sample=0)
+    exp = _explanation(data, a, RFFTransform())
+    out = metric.animate(model, exp, data, labels, tmp_path / "f.gif", sample=0)
     assert out.exists() and out.stat().st_size > 0
 
 
@@ -127,7 +143,8 @@ def test_timefrequency_metric_animate(tmp_path):
         transform=transform, features_in_step=8
     )
     a = np.abs(transform.forward(torch.as_tensor(data)).numpy())
-    out = metric.animate(model, data, labels, a, tmp_path / "tf.gif")
+    exp = _explanation(data, a, None)  # the constructor's transform is used
+    out = metric.animate(model, exp, data, labels, tmp_path / "tf.gif")
     assert out.exists() and out.stat().st_size > 0
 
 
@@ -136,5 +153,6 @@ def test_animate_without_transform_raises(tmp_path):
     model = _TinyNet(1, 32, 2).eval()
     data = np.zeros((1, 1, 32), dtype=np.float32)
     metric = METRICS["Frequency Perturbation"]()  # no transform
-    with pytest.raises(ValueError, match="requires a transform to animate"):
-        metric.animate(model, data, np.array([0]), np.abs(data), tmp_path / "x.gif")
+    exp = _explanation(data, np.abs(data), None)  # and none on the explanation
+    with pytest.raises(ValueError, match="requires a domain transform"):
+        metric.animate(model, exp, data, np.array([0]), tmp_path / "x.gif")

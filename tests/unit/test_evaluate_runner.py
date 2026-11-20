@@ -1,5 +1,6 @@
 """Unit tests for the runner's metric adapter in experiment_runner/evaluate.py."""
 
+import numpy as np
 import pytest
 from experiment_runner.evaluate import build_evaluator
 from experiment_runner.lookups import build_perturb_func
@@ -60,3 +61,71 @@ def test_build_evaluator_filters_params_a_native_metric_does_not_take():
     )
     assert isinstance(evaluator, FrequencyEvaluator)
     assert evaluator.features_in_step == 3
+
+
+# ── _animate reuses the runner-built evaluator ────────────────────────────────
+
+
+@pytest.mark.unit
+def test_animate_uses_the_evaluator_built_for_the_metric(tmp_path):
+    import torch
+    from experiment_runner.evaluate import _animate, build_evaluator
+    from torch import nn
+
+    from xai4tsc.utils import RFFTransform
+    from xai4tsc.xai import Domain, Explanation
+
+    data = np.random.default_rng(0).standard_normal((2, 1, 32)).astype(np.float32)
+    conf = {
+        "metric": "Frequency Perturbation",
+        "init_params": {"features_in_step": 4},
+        "animate_fps": 3,
+    }
+    evaluator = build_evaluator(conf)
+    exp = Explanation(
+        explainer=None,
+        explanation_type="feature_attribution",
+        exp_values=np.abs(RFFTransform().forward(torch.as_tensor(data)).numpy()),
+        data=data,
+        labels=None,
+        indices=np.arange(2),
+        encoder=None,
+        meta={},
+        explanation_domain=Domain.FREQUENCY,
+        transform=RFFTransform(),
+    )
+    model = nn.Sequential(nn.Flatten(), nn.Linear(32, 2)).eval()
+
+    out = _animate(
+        evaluator, model, conf, exp, data, np.array([0, 1]), tmp_path / "a.gif"
+    )
+
+    assert out.exists() and out.stat().st_size > 0
+
+
+@pytest.mark.unit
+def test_animate_skips_a_metric_without_animation(tmp_path, caplog):
+    from experiment_runner.evaluate import _animate, build_evaluator
+
+    conf = {"metric": "Complexity"}
+    with caplog.at_level("WARNING", logger="xai4tsc.runner.evaluate"):
+        out = _animate(build_evaluator(conf), None, conf, None, None, None, tmp_path)
+    assert out is None
+    assert "does not support animation" in caplog.text
+
+
+@pytest.mark.unit
+def test_a_failed_animation_is_logged_not_raised(tmp_path, caplog):
+    """The runner animates per target after scoring it; a raise would cost rows."""
+    from experiment_runner.evaluate import _animate
+
+    class _Broken:
+        def animate(self, *args, **kwargs):
+            raise IndexError("sample 2 is out of range")
+
+    conf = {"metric": "Frequency Perturbation", "animate_sample": 2}
+    with caplog.at_level("ERROR", logger="xai4tsc.runner.evaluate"):
+        out = _animate(_Broken(), None, conf, None, None, None, tmp_path / "a.gif")
+
+    assert out is None
+    assert "out of range" in caplog.text

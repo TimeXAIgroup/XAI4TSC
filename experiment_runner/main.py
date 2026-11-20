@@ -35,7 +35,7 @@ from xai4tsc.evaluation.evaluate import NotScorableError, check_scorable, evalua
 from xai4tsc.models.base import ModelBase
 from xai4tsc.models.models import infer_init_params, load_model
 from xai4tsc.utils import resolve_rng
-from xai4tsc.utils.utils import dict_to_args
+from xai4tsc.utils.utils import _filename_slug, dict_to_args
 from xai4tsc.xai import is_multi_target
 
 from .cache import (
@@ -661,21 +661,26 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                                 ),
                                             )
                                         )
-
-                                    # Optional: render a perturbation-process GIF
-                                    if metric_config.get("animate"):
-                                        anim_dir = explanation_dir
-                                        anim_dir.mkdir(parents=True, exist_ok=True)
-                                        metric_slug = metric_id.replace(" ", "_")
-                                        _animate(
-                                            model=model_wrapper,
-                                            metric_conf=metric_config,
-                                            explanation=explanation,
-                                            data=test_data[explanation.indices],
-                                            labels=test_labels[explanation.indices],
-                                            save_path=anim_dir
-                                            / f"animation_{metric_slug}.gif",
-                                        )
+                                        # Optional: a perturbation-process GIF of
+                                        # what was just scored, one per target.
+                                        if metric_config.get("animate"):
+                                            explanation_dir.mkdir(
+                                                parents=True, exist_ok=True
+                                            )
+                                            name = metric_id.replace(" ", "_")
+                                            if target_label:
+                                                slug = _filename_slug(target_label, "?")
+                                                name = f"{name}_{slug}"
+                                            _animate(
+                                                evaluator,
+                                                model=model_wrapper,
+                                                metric_conf=metric_config,
+                                                explanation=part,
+                                                data=test_data[part.indices],
+                                                labels=labels,
+                                                save_path=explanation_dir
+                                                / f"animation_{name}.gif",
+                                            )
                                 except Exception as exc:
                                     failed_metrics.append(metric_label)
                                     metric_rows.append(

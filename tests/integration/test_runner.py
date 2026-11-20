@@ -1575,6 +1575,28 @@ def test_per_output_formulation_end_to_end(tmp_path, monkeypatch, target):
 
 
 @pytest.mark.integration
+def test_a_multi_target_explanation_animates_each_target(tmp_path, monkeypatch):
+    """One GIF per scored target, and animating adds no row of its own."""
+    monkeypatch.chdir(Path(__file__).parent.parent.parent)
+    cache_root = Path(os.environ.get("XAI4TSC_TEST_CACHE", "./tests/cache"))
+    results_rel = "tests/_runner_multilabel_animate"
+
+    config = _multi_label_config(cache_root, results_rel, "all")
+    config["evaluation_config"]["metrics"] = [
+        {"metric": "Frequency Perturbation", "animate": True}
+    ]
+    assert main(str(_write_config(config, tmp_path))) == 0
+
+    experiment_dir = _experiment_dir(results_rel)
+    df = pd.read_csv(experiment_dir / "metrics.csv")
+    assert list(df["status"]) == ["ok"] * 3
+    gifs = sorted(p.name for p in experiment_dir.glob("**/*.gif"))
+    assert gifs == [
+        f"animation_Frequency_Perturbation_{t}.gif" for t in ("19Hz", "37Hz", "7Hz")
+    ]
+
+
+@pytest.mark.integration
 def test_a_per_output_checkpoint_reloads_with_its_activation(tmp_path, monkeypatch):
     """The reason output_activation lives on the constructor, end to end."""
     monkeypatch.chdir(Path(__file__).parent.parent.parent)

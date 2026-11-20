@@ -502,9 +502,11 @@ evaluation_config:
                             # one the model's inputs live in (the time domain for every
                             # dataset shipped here).
                             # Per-entry runner keys, available on every metric:
-                            #   animate: false        write a GIF of the perturbation curve;
+                            #   animate: false        write a GIF of the perturbation curve,
+                            #     one per scored target (animation_<metric>_<target>.gif);
                             #     only the perturbation metrics implement it, others warn
-                            #   animate_sample: 0     index within the explained samples
+                            #   animate_sample: 0     index within the samples scored for
+                            #     that target
                             #   animate_fps: 10       frames per second
     - metric: AUC
     - metric: Attribution Localisation

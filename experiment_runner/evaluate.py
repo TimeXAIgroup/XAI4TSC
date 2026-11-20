@@ -63,6 +63,7 @@ def build_evaluator(metric_conf: dict) -> EvaluatorBase:
 
 
 def _animate(
+    evaluator: EvaluatorBase,
     model: nn.Module,
     metric_conf: dict,
     explanation: Explanation,
@@ -71,22 +72,23 @@ def _animate(
     save_path: Path,
 ) -> Path | None:
     """
-    Render a perturbation-process GIF for a metric that supports animation.
+    Render a perturbation-process GIF with the evaluator that scored the metric.
 
-    Only the perturbation metrics (frequency / time-frequency) expose an
-    ``animate`` method; for any other metric this is a no-op. The metric is built
-    with the explanation's domain transform and the configured
-    ``init_params`` (filtered to its constructor).
+    Only the perturbation metrics (frequency / time-frequency) have an ``animate``
+    method; for any other metric this warns and does nothing. A failure is logged
+    and not raised: the GIF is optional, and the runner animates each target right
+    after scoring it, so a raise would leave the later targets unscored.
 
     Parameters
     ----------
+    evaluator : EvaluatorBase
+        The evaluator built from *metric_conf* by :func:`build_evaluator`.
     model :
         The model being explained.
     metric_conf : dict
-        Metric configuration (``"metric"``, optional ``"init_params"``,
-        optional ``"animate_sample"`` / ``"animate_fps"``).
+        The metric entry, read for ``animate_sample`` and ``animate_fps``.
     explanation : Explanation
-        The explanation to animate (provides ``transform`` and ``exp_values``).
+        The explanation to animate.
     data, labels : np.ndarray
         The samples and target labels the explanation was computed on.
     save_path : Path
@@ -95,26 +97,26 @@ def _animate(
     Returns
     -------
     Path or None
-        The written GIF path, or ``None`` if the metric does not animate.
+        The written GIF path, or ``None`` if the metric does not animate or the
+        animation failed.
     """
-    metric_cls = METRICS.get(metric_conf["metric"])
-    if metric_cls is None or not hasattr(metric_cls, "animate"):
+    if not hasattr(evaluator, "animate"):
         logger.warning(
             "Metric '%s' does not support animation; skipping.", metric_conf["metric"]
         )
         return None
-
-    init_params = dict(metric_conf.get("init_params") or {})
-    init_params["transform"] = explanation.transform
-    init_params = dict_to_args(init_params, metric_cls.__init__)
-    metric = metric_cls(**(init_params or {}))
-
-    return metric.animate(
-        model,
-        data,
-        labels,
-        explanation.exp_values,
-        save_path=save_path,
-        sample=metric_conf.get("animate_sample", 0),
-        fps=metric_conf.get("animate_fps", 10),
-    )
+    try:
+        return evaluator.animate(
+            model,
+            explanation,
+            data,
+            labels,
+            save_path=save_path,
+            sample=metric_conf.get("animate_sample", 0),
+            fps=metric_conf.get("animate_fps", 10),
+        )
+    except Exception:
+        logger.exception(
+            "Animation %s failed; the metric's scores are unaffected.", save_path
+        )
+        return None

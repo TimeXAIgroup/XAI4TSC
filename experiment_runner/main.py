@@ -13,7 +13,6 @@ at three granularity levels (global, per-dataset, per-model) under
 
 import argparse
 import copy
-import dataclasses
 import gc
 import json
 import logging
@@ -32,12 +31,7 @@ from xai4tsc.data import (
     UcrUeaDataset,
     class_names,
 )
-from xai4tsc.evaluation.evaluate import (
-    blocked_by_backend,
-    evaluate,
-    ground_truth_missing,
-    required_domains_for,
-)
+from xai4tsc.evaluation.evaluate import NotScorableError, check_scorable, evaluate
 from xai4tsc.models.base import ModelBase
 from xai4tsc.models.models import infer_init_params, load_model
 from xai4tsc.utils import resolve_rng
@@ -84,6 +78,13 @@ logger = logging.getLogger("xai4tsc.runner")
 
 _HERE = Path(__file__).parent
 MASTER_CONFIG = _HERE / "configs" / "master.yaml"
+
+# Why the package says a metric cannot score an explanation -> the row status.
+_SKIP_STATUS = {
+    "domain": "skipped-domain",
+    "backend": "skipped-unsupported",
+    "ground_truth": "skipped-no-ground-truth",
+}
 
 
 def main(config_path: str, debug: bool = False) -> int:
@@ -192,21 +193,13 @@ def _run(config: dict, issues: ConfigIssues) -> int:
             "read from nor written to the split cache."
         )
 
-    # check for computational devices
+    # The accelerator this torch build supports (CUDA, MPS, ...) if usable, else CPU.
     if g_con["device"] == "use_available":
-        if torch.cuda.is_available():
-            # Nvidia cuda backend
-            device = "cuda"
-        elif torch.backends.mps.is_available():
-            # Mac OS backend
-            device = "mps"
-        else:
-            # Fallback: CPU
-            device = "cpu"
+        device = torch.accelerator.current_accelerator(check_available=True)
+        device = device or torch.device("cpu")
     else:
-        device = g_con["device"]
+        device = torch.device(g_con["device"])
     logger.info("Using device %s for computation", device)
-    device = torch.device(device)
 
     # Start
     logger.info("--- Starting Experiment: %s ---", config["experiment_name"])
@@ -566,222 +559,89 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                     )
                                     continue
 
-                                # Skip domain-restricted metrics on incompatible
-                                # explanations (e.g. a frequency metric on a
-                                # time-domain attribution)
-                                required_domains = required_domains_for(
-                                    evaluator, explanation.data_domain
-                                )
-                                if (
-                                    required_domains
-                                    and explanation.explanation_domain
-                                    not in required_domains
-                                ):
-                                    domains = {d.value for d in required_domains}
+                                try:
+                                    check_scorable(evaluator, explanation)
+                                except NotScorableError as exc:
                                     logger.info(
-                                        "Skipping %s: requires domain %s but "
-                                        "explanation is %s.",
-                                        metric_config["metric"],
-                                        domains,
-                                        explanation.explanation_domain.value,
+                                        "Skipping %s: %s.", metric_name, exc.detail
                                     )
                                     metric_rows.append(
                                         _result_row(
                                             dataset_id,
                                             model_id,
                                             explainer,
-                                            metric_ids[metric_ind],
-                                            "skipped-domain",
+                                            metric_id,
+                                            _SKIP_STATUS[exc.reason],
                                             seed=metric_seed,
-                                            detail=(
-                                                f"requires {sorted(domains)}, "
-                                                "explanation is "
-                                                f"{explanation.explanation_domain.value}"
-                                            ),
-                                        )
-                                    )
-                                    continue
-
-                                # A few Quantus metrics assume 2-D image input in
-                                # their own code; no setting here makes them work.
-                                blocked = blocked_by_backend(evaluator)
-                                if blocked:
-                                    logger.info(
-                                        "Skipping %s: %s.",
-                                        metric_config["metric"],
-                                        blocked,
-                                    )
-                                    metric_rows.append(
-                                        _result_row(
-                                            dataset_id,
-                                            model_id,
-                                            explainer,
-                                            metric_ids[metric_ind],
-                                            "skipped-unsupported",
-                                            seed=metric_seed,
-                                            detail=blocked,
-                                        )
-                                    )
-                                    continue
-
-                                # Localisation metrics need require ground truth,
-                                # which most datasets do not supply.
-                                no_gt = ground_truth_missing(evaluator, explanation)
-                                if no_gt:
-                                    logger.info(
-                                        "Skipping %s: %s.",
-                                        metric_config["metric"],
-                                        no_gt,
-                                    )
-                                    metric_rows.append(
-                                        _result_row(
-                                            dataset_id,
-                                            model_id,
-                                            explainer,
-                                            metric_ids[metric_ind],
-                                            "skipped-no-ground-truth",
-                                            seed=metric_seed,
-                                            detail=no_gt,
+                                            detail=exc.detail,
                                         )
                                     )
                                     continue
                                 try:
-                                    exp_data = test_data[explanation.indices]
-
-                                    # Multi-target ("all") stacks one attribution per
-                                    # class on a leading axis. Detection is domain-aware
-                                    # (via is_multi_target), so a single-target
-                                    # time-frequency explanation — also 4-D — is not
-                                    # mistaken for a multi-target one, and freq/TF
-                                    # multi-target stacks are split just like time ones.
-                                    multi_target = is_multi_target(explanation)
-                                    if multi_target:
-                                        # One attribution per class, so one ROW
-                                        # per class: averaging them hid the
-                                        # per-class spread that is the whole
-                                        # point of explaining each one.
-                                        target_names = class_names(encoder)
-                                        n_classes = explanation.exp_values.shape[0]
-                                        for class_idx in range(n_classes):
-                                            target_label = (
-                                                target_names[class_idx]
-                                                if class_idx < len(target_names)
-                                                else str(class_idx)
+                                    # One part per row: the explanation itself, or
+                                    # one per target of a multi-target stack, since
+                                    # averaging them would hide the per-target spread
+                                    # that is the point of explaining each one.
+                                    if is_multi_target(explanation):
+                                        names = class_names(encoder)
+                                        parts = [
+                                            (
+                                                names[k] if k < len(names) else str(k),
+                                                k,
+                                                explanation.for_target(k),
                                             )
-                                            # Which samples this class is
-                                            # explained for. All of them under
-                                            # targets="all"; under a per-output
-                                            # encoding with "label"/"predicted",
-                                            # only those carrying the label.
-                                            rows = explanation.rows_for_target(
-                                                class_idx
+                                            for k in range(
+                                                explanation.exp_values.shape[0]
                                             )
-                                            n_rows = int(rows.sum())
-                                            if not n_rows:
-                                                metric_rows.append(
-                                                    _result_row(
-                                                        dataset_id,
-                                                        model_id,
-                                                        explainer,
-                                                        metric_id,
-                                                        "skipped-no-targets",
-                                                        seed=metric_seed,
-                                                        target=target_label,
-                                                        samples=0,
-                                                        detail=(
-                                                            "no explained sample "
-                                                            "carries this target"
-                                                        ),
-                                                    )
-                                                )
-                                                continue
-                                            # indices, metadata and labels are
-                                            # aligned to the sample axis and should
-                                            # not drift.
-                                            class_indices = explanation.indices[rows]
-                                            class_exp = dataclasses.replace(
-                                                explanation,
-                                                exp_values=explanation.exp_values[
-                                                    class_idx
-                                                ][rows],
-                                                indices=class_indices,
-                                                labels=np.asarray(explanation.labels)[
-                                                    rows
-                                                ],
-                                                metadata=(
-                                                    None
-                                                    if explanation.metadata is None
-                                                    else [
-                                                        entry
-                                                        for entry, keep in zip(
-                                                            explanation.metadata,
-                                                            rows,
-                                                            strict=True,
-                                                        )
-                                                        if keep
-                                                    ]
-                                                ),
-                                                explained_targets=np.full(
-                                                    n_rows, class_idx, dtype=int
-                                                ),
-                                                target_mask=None,
-                                            )
-                                            class_labels = np.full(n_rows, class_idx)
-                                            # One seed per class, recorded on
-                                            # that class's own row, which is
-                                            # what makes a result replayable.
-                                            class_seed = boundary_seed(
-                                                metric_seed,
-                                                "class",
-                                                str(class_idx),
-                                                log=False,
-                                            )
-                                            seed_globals(class_seed)
-                                            result = evaluate(
-                                                evaluator,
-                                                model=model_wrapper,
-                                                explanation=class_exp,
-                                                data=test_data[class_indices],
-                                                labels=class_labels,
-                                                call_params=metric_config[
-                                                    "call_params"
-                                                ],
-                                                device=device,
-                                                seed=class_seed,
-                                            )
-                                            agg = _aggregate_metric(result)
+                                        ]
+                                    else:
+                                        parts = [("", None, explanation)]
+                                    for target_label, class_idx, part in parts:
+                                        if part is None:
                                             metric_rows.append(
                                                 _result_row(
                                                     dataset_id,
                                                     model_id,
                                                     explainer,
                                                     metric_id,
-                                                    "nan" if agg is None else "ok",
-                                                    seed=class_seed,
+                                                    "skipped-no-targets",
+                                                    seed=metric_seed,
                                                     target=target_label,
-                                                    samples=n_rows,
-                                                    score=agg,
+                                                    samples=0,
                                                     detail=(
-                                                        "metric returned an empty "
-                                                        "or all-NaN result"
-                                                        if agg is None
-                                                        else ""
+                                                        "no explained sample "
+                                                        "carries this target"
                                                     ),
                                                 )
                                             )
-                                    else:
-                                        seed_globals(metric_seed)
-                                        evaluation = evaluate(
+                                            continue
+                                        if class_idx is None:
+                                            labels = test_labels[part.indices]
+                                            seed = metric_seed
+                                        else:
+                                            labels = np.full(
+                                                len(part.indices), class_idx
+                                            )
+                                            # One seed per target, recorded on its
+                                            # own row, which makes it replayable.
+                                            seed = boundary_seed(
+                                                metric_seed,
+                                                "class",
+                                                str(class_idx),
+                                                log=False,
+                                            )
+                                        seed_globals(seed)
+                                        result = evaluate(
                                             evaluator,
                                             model=model_wrapper,
-                                            explanation=explanation,
-                                            data=exp_data,
-                                            labels=test_labels[explanation.indices],
+                                            explanation=part,
+                                            data=test_data[part.indices],
+                                            labels=labels,
                                             call_params=metric_config["call_params"],
                                             device=device,
-                                            seed=metric_seed,
+                                            seed=seed,
                                         )
-                                        score = _aggregate_metric(evaluation)
+                                        score = _aggregate_metric(result)
                                         metric_rows.append(
                                             _result_row(
                                                 dataset_id,
@@ -789,8 +649,9 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                                 explainer,
                                                 metric_id,
                                                 "nan" if score is None else "ok",
-                                                seed=metric_seed,
-                                                samples=len(explanation.indices),
+                                                seed=seed,
+                                                target=target_label,
+                                                samples=len(part.indices),
                                                 score=score,
                                                 detail=(
                                                     "metric returned an empty or "
@@ -810,7 +671,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                             model=model_wrapper,
                                             metric_conf=metric_config,
                                             explanation=explanation,
-                                            data=exp_data,
+                                            data=test_data[explanation.indices],
                                             labels=test_labels[explanation.indices],
                                             save_path=anim_dir
                                             / f"animation_{metric_slug}.gif",
@@ -874,10 +735,8 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                 finally:
                     remove_file_log(model_log)
                     del model_wrapper
-                    if device.type == "cuda":
-                        torch.cuda.empty_cache()
-                    elif device.type == "mps":
-                        torch.mps.empty_cache()
+                    # Cached accelerator memory; RAM is freed by the del above.
+                    torch.accelerator.empty_cache()
                     gc.collect()
 
             completed_datasets.append(dataset_id)

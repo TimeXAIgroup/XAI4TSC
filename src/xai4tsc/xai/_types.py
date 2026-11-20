@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -166,6 +166,54 @@ class Explanation:
             # optional on a hand-built explanation.
             return np.ones(np.shape(self.data)[0], dtype=bool)
         return np.asarray(self.target_mask[target], dtype=bool)
+
+    def for_target(self, target: int) -> Explanation | None:
+        """
+        Return the single-target explanation of one target of a multi-target stack.
+
+        Every per-sample field is cut to the samples :meth:`rows_for_target`
+        selects, so attributions, inputs, labels, indices and ground-truth
+        metadata stay aligned row by row. The result explains *target* for each of
+        its samples and can be scored like any single-target explanation.
+
+        Parameters
+        ----------
+        target : int
+            Index along the stack's leading (target) axis.
+
+        Returns
+        -------
+        Explanation or None
+            The explanation of *target*, or ``None`` when no sample carries it.
+
+        Raises
+        ------
+        ValueError
+            If this explanation is not a multi-target stack.
+        """
+        if not is_multi_target(self):
+            raise ValueError(
+                "for_target() needs a multi-target explanation (one attribution "
+                "per target, e.g. from targets='all'); this one explains a single "
+                "target per sample."
+            )
+        rows = self.rows_for_target(target)
+        if not rows.any():
+            return None
+        return replace(
+            self,
+            exp_values=self.exp_values[target][rows],
+            data=np.asarray(self.data)[rows],
+            labels=None if self.labels is None else np.asarray(self.labels)[rows],
+            indices=None if self.indices is None else np.asarray(self.indices)[rows],
+            metadata=(
+                None
+                if self.metadata is None
+                else [m for m, keep in zip(self.metadata, rows, strict=True) if keep]
+            ),
+            explained_targets=np.full(int(rows.sum()), target, dtype=int),
+            target_mask=None,
+        )
 
 
 # Rank of a *single-target* ``exp_values`` array per explanation domain. Frequency

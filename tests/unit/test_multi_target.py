@@ -77,6 +77,62 @@ def test_single_target_tf_not_mistaken_for_multi_target():
     assert is_multi_target(tf) is False
 
 
+# ── for_target: one target of a multi-target stack ────────────────────────────
+
+
+def _stack(target_mask=None, labels=True, indices=(4, 7, 9)):
+    """Three samples, two targets; sample i, target k holds the value 10 * k + i."""
+    values = np.array([[[[10 * k + i] * 2] for i in range(3)] for k in range(2)])
+    return Explanation(
+        explainer="x",
+        explanation_type="feature_attribution",
+        exp_values=values.astype(np.float32),  # (2 targets, 3 samples, 1, 2)
+        data=np.arange(6, dtype=np.float32).reshape(3, 1, 2),
+        labels=np.array([0, 1, 1]) if labels else None,
+        encoder=None,
+        indices=list(indices),  # a list, as samples.type "index" gives it
+        meta=None,
+        metadata=[{"s": 0}, {"s": 1}, {"s": 2}],
+        target_mask=target_mask,
+    )
+
+
+@pytest.mark.unit
+def test_for_target_cuts_every_per_sample_field_alike():
+    exp = _stack(target_mask=np.array([[1, 0, 1], [0, 1, 1]], dtype=bool))
+
+    part = exp.for_target(1)
+
+    assert part.exp_values[:, 0, 0].tolist() == [11.0, 12.0]
+    np.testing.assert_array_equal(part.data, exp.data[[1, 2]])
+    assert part.indices.tolist() == [7, 9]
+    assert part.labels.tolist() == [1, 1]
+    assert part.metadata == [{"s": 1}, {"s": 2}]
+    assert part.explained_targets.tolist() == [1, 1]
+    assert part.target_mask is None
+    assert not is_multi_target(part)
+
+
+@pytest.mark.unit
+def test_for_target_is_none_when_no_sample_carries_it():
+    exp = _stack(target_mask=np.array([[1, 1, 1], [0, 0, 0]], dtype=bool))
+    assert exp.for_target(1) is None
+
+
+@pytest.mark.unit
+def test_for_target_without_a_mask_or_labels_keeps_every_sample():
+    part = _stack(labels=False).for_target(0)
+    assert part.indices.tolist() == [4, 7, 9]
+    assert part.labels is None
+
+
+@pytest.mark.unit
+def test_for_target_refuses_a_single_target_explanation():
+    single = _exp(np.zeros((2, 1, 4)), Domain.TIME)
+    with pytest.raises(ValueError, match="multi-target"):
+        single.for_target(0)
+
+
 # ── targets="all" expansion: shape + dtype per domain ─────────────────────────
 
 

@@ -19,8 +19,10 @@ from xai4tsc.evaluation import (
     METRICS,
     QUANTUS_GROUPS,
     QUANTUS_METRICS,
+    NotScorableError,
     QuantusEvaluator,
     QuantusGroup,
+    check_scorable,
     evaluate,
     required_domains_for,
 )
@@ -184,7 +186,22 @@ def test_attribution_only_metrics_score_a_non_time_explanation(method, params, m
 
 
 @pytest.mark.unit
-def test_input_dependent_metric_on_a_frequency_explanation_is_refused(caplog):
+def test_check_scorable_reports_the_domain_before_the_backend():
+    # Focus is backend-blocked and needs the native domain; a frequency
+    # explanation must report the domain, so a caller's reason is stable.
+    data = np.random.default_rng(1).standard_normal((3, 1, 64)).astype(np.float32)
+    labels = np.array([0, 1, 0], dtype=np.int64)
+    model = _TinyNet(1, 64, 2).eval()
+    exp = _explanation("frequency", {}, data, labels, model)
+
+    with pytest.raises(NotScorableError) as excinfo:
+        check_scorable(QuantusEvaluator(q.Focus), exp)
+
+    assert excinfo.value.reason == "domain"
+
+
+@pytest.mark.unit
+def test_input_dependent_metric_on_a_frequency_explanation_is_refused():
     # Previously an AssertionError from four frames inside Quantus, which by the
     # runner's error handling discarded the whole dataset.
     data = np.random.default_rng(1).standard_normal((3, 1, 64)).astype(np.float32)
@@ -192,17 +209,16 @@ def test_input_dependent_metric_on_a_frequency_explanation_is_refused(caplog):
     model = _TinyNet(1, 64, 2).eval()
     exp = _explanation("frequency", {}, data, labels, model)
 
-    with caplog.at_level("WARNING", logger="xai4tsc.evaluation.evaluate"):
-        res = evaluate(
+    with pytest.raises(NotScorableError, match="PixelFlipping") as excinfo:
+        evaluate(
             QuantusEvaluator(q.PixelFlipping, disable_warnings=True),
             model=model,
             explanation=exp,
             data=data,
             labels=labels,
         )
-    assert res is None
-    assert "PixelFlipping" in caplog.text
-    assert "frequency" in caplog.text
+    assert excinfo.value.reason == "domain"
+    assert excinfo.value.detail == "requires ['time'], explanation is frequency"
 
 
 @pytest.mark.unit

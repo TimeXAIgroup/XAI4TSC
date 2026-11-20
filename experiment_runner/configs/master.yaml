@@ -54,7 +54,8 @@ general:
                             #   rest. An explicit seed on an entry always wins over the derived
                             #   one; seed: null on an entry opts that component out of seeding
                             #   entirely.
-  device: "use_available"   # "use_available", "cpu", "cuda", "mps"
+  device: "use_available"   # "use_available" (the accelerator this torch build supports,
+                            #   e.g. CUDA or MPS, if usable, else the CPU), "cpu", "cuda", "mps"
   allow_external_code: false  # allow loading model/explainer/metric classes from
                             #   user-supplied source files (class_name + class_path
                             #   on a model/explainer/metric entry). Executes arbitrary

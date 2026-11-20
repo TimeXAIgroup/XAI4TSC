@@ -596,16 +596,16 @@ def test_malformed_metadata_is_not_reported_as_a_skip(localisation_setup):
 
 
 @pytest.mark.unit
-def test_evaluate_skips_rather_than_raising(localisation_setup, caplog):
-    """End to end: no ground truth yields None and a logged reason, not an error."""
+def test_evaluate_refuses_without_ground_truth(localisation_setup):
+    """End to end: no ground truth is a NotScorableError naming the reason."""
     from xai4tsc.evaluation.base import QuantusEvaluator
-    from xai4tsc.evaluation.evaluate import evaluate
+    from xai4tsc.evaluation.evaluate import NotScorableError, evaluate
 
     model, exp = localisation_setup
     exp.metadata = None
 
-    with caplog.at_level("WARNING"):
-        score = evaluate(
+    with pytest.raises(NotScorableError, match="PointingGame") as excinfo:
+        evaluate(
             QuantusEvaluator(q.PointingGame, **_CHEAP),
             model=model,
             explanation=exp,
@@ -613,9 +613,8 @@ def test_evaluate_skips_rather_than_raising(localisation_setup, caplog):
             labels=exp.labels,
         )
 
-    assert score is None
-    assert "PointingGame" in caplog.text
-    assert "ground-truth" in caplog.text
+    assert excinfo.value.reason == "ground_truth"
+    assert "ground-truth" in excinfo.value.detail
 
 
 # ── per-class scoping ─────────────────────────────────────────────────────────

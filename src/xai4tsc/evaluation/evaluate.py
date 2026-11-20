@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import quantus as q
 
@@ -28,6 +28,82 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+Obstacle = Literal["domain", "backend", "ground_truth"]
+"""Why an evaluator cannot score an explanation, see :class:`NotScorableError`."""
+
+
+class NotScorableError(ValueError):
+    """
+    An evaluator cannot score this explanation at all, whatever its settings.
+
+    Raised by :func:`check_scorable` and so by :func:`evaluate`. It is an unmet
+    requirement rather than a defect: a caller scoring many pairings can catch it
+    and record why one was left out.
+
+    Parameters
+    ----------
+    reason : Obstacle
+        ``"domain"`` (the explanation is in a domain the metric cannot score),
+        ``"backend"`` (the metric's library cannot handle a time series), or
+        ``"ground_truth"`` (the metric needs ground-truth regions the explained
+        samples do not have).
+    detail : str
+        What exactly is missing, in words.
+    metric : str
+        The metric's name, for the message.
+
+    Attributes
+    ----------
+    reason : Obstacle
+        As passed.
+    detail : str
+        As passed.
+    """
+
+    def __init__(self, reason: Obstacle, detail: str, metric: str) -> None:
+        """Store the reason and detail and build the message."""
+        super().__init__(f"{metric} cannot score this explanation: {detail}.")
+        self.reason = reason
+        self.detail = detail
+
+
+def check_scorable(evaluator: EvaluatorBase, explanation: Explanation) -> None:
+    """
+    Raise if *evaluator* cannot score *explanation*; return ``None`` if it can.
+
+    The checks run in a fixed order, so an explanation failing several always
+    reports the same reason: the explanation domain, then the metric's backend,
+    then ground truth.
+
+    Parameters
+    ----------
+    evaluator : EvaluatorBase
+        The configured metric.
+    explanation : Explanation
+        The explanation to score.
+
+    Raises
+    ------
+    NotScorableError
+        With the first reason that applies.
+    """
+    metric = evaluator.metric_name or type(evaluator).__name__
+    required = required_domains_for(evaluator, explanation.data_domain)
+    if required and explanation.explanation_domain not in required:
+        domains = sorted(d.value for d in required)
+        raise NotScorableError(
+            "domain",
+            f"requires {domains}, explanation is "
+            f"{explanation.explanation_domain.value}",
+            metric,
+        )
+    # A handful of Quantus metrics assume 2-D image input deep in their own code,
+    # so no setting on this side makes them work on a time series.
+    if blocked := blocked_by_backend(evaluator):
+        raise NotScorableError("backend", blocked, metric)
+    if missing := ground_truth_missing(evaluator, explanation):
+        raise NotScorableError("ground_truth", missing, metric)
+
 
 def evaluate(
     evaluator: EvaluatorBase,
@@ -38,7 +114,7 @@ def evaluate(
     call_params: dict | None = None,
     device: str = "cpu",
     seed: int | None = None,
-) -> float | np.ndarray | None:
+) -> float | np.ndarray:
     """
     Score an explanation with an evaluator.
 
@@ -70,15 +146,18 @@ def evaluate(
 
     Returns
     -------
-    float or np.ndarray or None
-        Metric score, or ``None`` if the evaluator cannot score this explanation
-        (wrong domain, no ground truth, or a backend that cannot handle a series).
+    float or np.ndarray
+        Metric score.
 
     Raises
     ------
     TypeError
         If *evaluator* is not an :class:`~xai4tsc.evaluation.base.EvaluatorBase`
         instance, e.g. a metric's display name.
+    NotScorableError
+        If the evaluator cannot score this explanation (wrong domain, a backend
+        that cannot handle a series, or no ground truth); see
+        :func:`check_scorable`.
     """
     if not isinstance(evaluator, EvaluatorBase):
         raise TypeError(
@@ -87,39 +166,7 @@ def evaluate(
         )
     metric = evaluator.metric_name or type(evaluator).__name__
 
-    # A metric that declares required_domains cannot score an explanation from
-    # another domain; refuse here rather than letting the backend raise.
-    required = required_domains_for(evaluator, explanation.data_domain)
-    if required and explanation.explanation_domain not in required:
-        logger.warning(
-            "Metric %s requires an explanation in domain(s) %s but the explanation "
-            "is %s, it will be skipped!",
-            metric,
-            sorted(d.value for d in required),
-            explanation.explanation_domain.value,
-        )
-        return None
-
-    # Localisation metrics require datasets with ground truth.
-    missing = ground_truth_missing(evaluator, explanation)
-    if missing:
-        logger.warning(
-            "Metric %s cannot score this explanation: %s. It will be skipped!",
-            metric,
-            missing,
-        )
-        return None
-
-    # A handful of Quantus metrics assume 2-D image input deep in their own code,
-    # so no setting on this side makes them work on a time series.
-    blocked = blocked_by_backend(evaluator)
-    if blocked:
-        logger.warning(
-            "Metric %s cannot score a time series: %s. It will be skipped!",
-            metric,
-            blocked,
-        )
-        return None
+    check_scorable(evaluator, explanation)
 
     model.eval()
     # The seed goes in below the user's call params, so a configured one wins and

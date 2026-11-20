@@ -12,7 +12,7 @@ from sklearn.preprocessing import LabelEncoder
 from torch import nn
 
 from xai4tsc.evaluation.base import QuantusEvaluator
-from xai4tsc.evaluation.evaluate import QUANTUS_METRICS, evaluate
+from xai4tsc.evaluation.evaluate import QUANTUS_METRICS, NotScorableError, evaluate
 from xai4tsc.evaluation.quantus_groups import (
     BLOCKED_BY_BACKEND,
     QUANTUS_GROUPS,
@@ -206,11 +206,11 @@ def test_re_explain_metrics_score(setup, metric):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("metric", _BLOCKED, ids=_name)
-def test_backend_blocked_metrics_skip_with_a_reason(setup, metric, caplog):
-    """Blocked metrics are refused with an explanation, not left to raise."""
+def test_backend_blocked_metrics_are_refused_with_a_reason(setup, metric):
+    """Blocked metrics are refused with an explanation, not left to fail inside."""
     model, exp = setup
-    with caplog.at_level("WARNING"):
-        score = evaluate(
+    with pytest.raises(NotScorableError, match=metric.__name__) as excinfo:
+        evaluate(
             QuantusEvaluator(metric),
             model,
             explanation=exp,
@@ -218,8 +218,7 @@ def test_backend_blocked_metrics_skip_with_a_reason(setup, metric, caplog):
             labels=exp.labels,
         )
 
-    assert score is None
-    assert metric.__name__ in caplog.text
+    assert excinfo.value.reason == "backend"
 
 
 # ── explain_func_kwargs is not mutated ────────────────────────────────────────
@@ -288,13 +287,13 @@ def test_a_user_aggregate_func_wins(setup):
 
 
 @pytest.mark.unit
-def test_re_explain_metric_still_refuses_a_frequency_explanation(setup, caplog):
+def test_re_explain_metric_still_refuses_a_frequency_explanation(setup):
     """Supplying explain_func must not widen the domain rules."""
     model, exp = setup
     lifted = dataclasses.replace(exp, explanation_domain=Domain.FREQUENCY)
 
-    with caplog.at_level("WARNING"):
-        score = evaluate(
+    with pytest.raises(NotScorableError) as excinfo:
+        evaluate(
             QuantusEvaluator(q.MaxSensitivity),
             model,
             explanation=lifted,
@@ -302,7 +301,7 @@ def test_re_explain_metric_still_refuses_a_frequency_explanation(setup, caplog):
             labels=exp.labels,
         )
 
-    assert score is None
+    assert excinfo.value.reason == "domain"
 
 
 @pytest.mark.unit

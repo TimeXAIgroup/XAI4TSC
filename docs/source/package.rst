@@ -255,8 +255,11 @@ Ground-truth localization
 
 The ``LOCALISATION`` metrics compare attributions to a supplied ground truth (GT).
 That means the dataset has to supply the GT, as per-sample metadat. A localization 
-metric on a dataset without GT is reported as ``skipped-no-ground-truth`` with the
-reason, via :func:`~xai4tsc.evaluation.evaluate.ground_truth_missing`.
+metric on a dataset without GT cannot score it: :func:`~xai4tsc.evaluate` raises
+:class:`~xai4tsc.evaluation.evaluate.NotScorableError` with the reason (so does a
+metric whose explanation domain or backend does not fit;
+:func:`~xai4tsc.evaluation.evaluate.check_scorable` asks up front), and the runner
+reports it as ``skipped-no-ground-truth``.
 
 A dataset that does know records a list of **regions** under ``ground_truth`` in 
 each sample's metadata. A region is **one interval**: ``pos`` and ``len`` define it,

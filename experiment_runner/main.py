@@ -615,28 +615,26 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                                 )
                                             )
                                             continue
-                                        if class_idx is None:
-                                            labels = test_labels[part.indices]
-                                            seed = metric_seed
-                                        else:
-                                            labels = np.full(
-                                                len(part.indices), class_idx
-                                            )
-                                            # One seed per target, recorded on its
-                                            # own row, which makes it replayable.
-                                            seed = boundary_seed(
+                                        # One seed per target, recorded on its own
+                                        # row, which makes it replayable.
+                                        seed = (
+                                            metric_seed
+                                            if class_idx is None
+                                            else boundary_seed(
                                                 metric_seed,
                                                 "class",
                                                 str(class_idx),
                                                 log=False,
                                             )
+                                        )
                                         seed_globals(seed)
+                                        # Scored on the class each attribution
+                                        # explains: evaluate() takes it from the part.
                                         result = evaluate(
                                             evaluator,
                                             model=model_wrapper,
                                             explanation=part,
                                             data=test_data[part.indices],
-                                            labels=labels,
                                             call_params=metric_config["call_params"],
                                             device=device,
                                             seed=seed,
@@ -677,7 +675,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                                 metric_conf=metric_config,
                                                 explanation=part,
                                                 data=test_data[part.indices],
-                                                labels=labels,
+                                                labels=part.explained_targets,
                                                 save_path=explanation_dir
                                                 / f"animation_{name}.gif",
                                             )

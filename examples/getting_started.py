@@ -84,7 +84,6 @@ def main(out_dir: str, cache_dir: str | None = None) -> dict:
         model=model,
         explanation=exp,
         data=test_data[exp.indices],
-        labels=test_labels[exp.indices],
         device="cpu",
     )
     print(f"Test accuracy: {results['accuracy']}")

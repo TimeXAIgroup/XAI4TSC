@@ -239,7 +239,8 @@ class EvaluatorBase(ABC):
         data : np.ndarray
             Input samples to evaluate on.
         labels : np.ndarray
-            Ground-truth labels.
+            The class each sample is scored on; through
+            :func:`~xai4tsc.evaluate` the class its attribution explains.
         device : str
             Compute device.
         **kwargs :
@@ -349,7 +350,8 @@ class QuantusEvaluator(EvaluatorBase):
         data : np.ndarray
             Input samples in the framework's canonical ``(B, C, T)`` order.
         labels : np.ndarray
-            Target labels.
+            The class each sample is scored on; through
+            :func:`~xai4tsc.evaluate` the class its attribution explains.
         device : str
             Compute device.
         channel_first : bool

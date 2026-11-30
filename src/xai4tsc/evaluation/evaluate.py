@@ -131,7 +131,8 @@ def evaluate(
     data : np.ndarray, optional
         Input samples.
     labels : np.ndarray, optional
-        Ground-truth labels.
+        The class each sample is scored on. Defaults to
+        ``explanation.explained_targets``, the class each attribution explains.
     call_params : dict, optional
         Keyword arguments for the evaluator's ``evaluate()``; for a
         :class:`~xai4tsc.evaluation.base.QuantusEvaluator` they reach the Quantus
@@ -158,6 +159,10 @@ def evaluate(
         If the evaluator cannot score this explanation (wrong domain, a backend
         that cannot handle a series, or no ground truth); see
         :func:`check_scorable`.
+    ValueError
+        If *labels* is not given and the explanation records no explained class,
+        e.g. a multi-target stack not yet split with
+        :meth:`~xai4tsc.xai.Explanation.for_target`.
     """
     if not isinstance(evaluator, EvaluatorBase):
         raise TypeError(
@@ -167,6 +172,14 @@ def evaluate(
     metric = evaluator.metric_name or type(evaluator).__name__
 
     check_scorable(evaluator, explanation)
+    if labels is None:
+        labels = explanation.explained_targets
+    if labels is None:
+        raise ValueError(
+            "evaluate() scores each sample on the class its attribution explains, "
+            "and this explanation records none: split a multi-target explanation "
+            "with explanation.for_target(k) first, or pass labels."
+        )
 
     model.eval()
     # The seed goes in below the user's call params, so a configured one wins and

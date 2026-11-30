@@ -362,3 +362,66 @@ def test_softmax_follows_the_model_unless_given(
     QuantusEvaluator(_RecordingMetric).evaluate(model, exp, data, labels, **call_params)
 
     assert _recording_metric.calls[-1]["softmax"] is expected
+
+
+# ── labels default to the explained class ─────────────────────────────────────
+
+
+def _always_class_one(timesteps: int) -> nn.Module:
+    """Build a model that predicts class 1 for every input."""
+    model = _TinyNet(1, timesteps, 2)
+    with torch.no_grad():
+        model.fc.weight.zero_()
+        model.fc.bias.copy_(torch.tensor([0.0, 5.0]))
+    return model.eval()
+
+
+@pytest.mark.unit
+def test_a_misclassified_sample_is_scored_on_the_predicted_class(_recording_metric):
+    # Both samples are class 0, the model says 1, and the attribution explains 1:
+    # the metric has to ask about class 1, the class the attribution answers.
+    data = np.random.default_rng(2).standard_normal((2, 1, 8)).astype(np.float32)
+    true_labels = np.array([0, 0], dtype=np.int64)
+    model = _always_class_one(8)
+    exp = _get_explanation(
+        explainer=EXPLAINERS["integrated_gradients"](),
+        model=model,
+        data=data,
+        labels=true_labels,
+        encoder=None,
+        targets="predicted",
+        device="cpu",
+    )
+
+    evaluate(QuantusEvaluator(_RecordingMetric), model, exp, data)
+
+    assert _recording_metric.calls[-1]["y_batch"].tolist() == [1, 1]
+
+
+@pytest.mark.unit
+def test_labels_passed_explicitly_win(_recording_metric):
+    data = np.random.default_rng(2).standard_normal((2, 1, 8)).astype(np.float32)
+    model = _always_class_one(8)
+    exp = _explanation("integrated_gradients", {}, data, np.array([0, 0]), model)
+
+    evaluate(QuantusEvaluator(_RecordingMetric), model, exp, data, np.array([0, 1]))
+
+    assert _recording_metric.calls[-1]["y_batch"].tolist() == [0, 1]
+
+
+@pytest.mark.unit
+def test_an_unsplit_multi_target_stack_needs_labels(_recording_metric):
+    data = np.random.default_rng(2).standard_normal((2, 1, 8)).astype(np.float32)
+    model = _always_class_one(8)
+    exp = _get_explanation(
+        explainer=EXPLAINERS["integrated_gradients"](),
+        model=model,
+        data=data,
+        labels=np.array([0, 0]),
+        encoder=None,
+        targets="all",
+        device="cpu",
+    )
+
+    with pytest.raises(ValueError, match="for_target"):
+        evaluate(QuantusEvaluator(_RecordingMetric), model, exp, data)

@@ -192,6 +192,11 @@ class EvaluatorBase(ABC):
     requires_native_domain: ClassVar[bool] = False
     """Whether the explanation must be in the model-native domain (see above)."""
 
+    requires_ground_truth: ClassVar[bool] = False
+    """Whether the metric scores against the dataset's ground-truth regions, so an
+    explanation whose samples have none for their explained class cannot be scored
+    (see :func:`~xai4tsc.evaluation.evaluate.check_scorable`)."""
+
     @staticmethod
     def real_attribution(a_batch: np.ndarray | None) -> np.ndarray | None:
         """
@@ -322,7 +327,7 @@ class QuantusEvaluator(EvaluatorBase):
         self.metric_name = quantus_class.__name__
         self.requires_native_domain = quantus_requires_native_domain(quantus_class)
         self._requires_explain_func = quantus_requires_explain_func(quantus_class)
-        self._requires_ground_truth = quantus_requires_s_batch(quantus_class)
+        self.requires_ground_truth = quantus_requires_s_batch(quantus_class)
 
     def evaluate(
         self,
@@ -422,7 +427,7 @@ class QuantusEvaluator(EvaluatorBase):
         # 4. Localisation metrics score against the dataset's ground truth, and
         #    only samples that have one can be scored at all.
         keep: np.ndarray | None = None
-        if self._requires_ground_truth:
+        if self.requires_ground_truth:
             s_batch, keep = self._ground_truth_batch(explanation, data)
             extra_call["s_batch"] = s_batch
 
@@ -507,28 +512,31 @@ class QuantusEvaluator(EvaluatorBase):
 
         Raises
         ------
-        ValueError
+        NotScorableError
             If the explanation carries no metadata, or no sample has a region for
             the class its attribution explains. Either way there is nothing to
             localise against, and scoring the attribution anyway would produce a
             number with no meaning.
+        ValueError
+            If a sample's metadata is malformed.
         """
         from ._ground_truth import (
             regions_for_class,
             regions_for_sample,
             time_mask,
         )
+        from .evaluate import NotScorableError
 
         arr = np.asarray(data)
         n_samples, n_channels, signal_length = arr.shape
         metadata = explanation.metadata
 
         if not metadata:
-            raise ValueError(
-                "this metric scores the attribution against the dataset's "
-                "ground-truth regions, and the explanation carries no metadata. "
-                "Only datasets that declare discriminative regions can be used "
-                "with it."
+            raise NotScorableError(
+                "ground_truth",
+                "it scores the attribution against the dataset's ground-truth "
+                "regions, and the explanation carries no metadata",
+                self.metric_name,
             )
 
         targets = explanation.explained_targets
@@ -563,10 +571,11 @@ class QuantusEvaluator(EvaluatorBase):
         stacked = np.asarray(masks, dtype=bool)
         keep = stacked.any(axis=1)
         if not keep.any():
-            raise ValueError(
+            raise NotScorableError(
+                "ground_truth",
                 f"none of the {n_samples} explained sample(s) has a ground-truth "
-                "region, so there is nothing to localise against. The dataset may "
-                "declare regions only for some classes."
+                "region for its explained class",
+                self.metric_name,
             )
         return stacked[keep][:, np.newaxis, :], keep
 

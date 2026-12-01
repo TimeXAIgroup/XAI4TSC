@@ -534,23 +534,46 @@ def test_a_non_localisation_metric_gets_no_s_batch(localisation_setup):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "metric", [q.Complexity, q.PixelFlipping, q.MaxSensitivity, None]
-)
+@pytest.mark.parametrize("metric", [q.Complexity, q.PixelFlipping, q.MaxSensitivity])
 def test_metrics_that_need_no_ground_truth_are_never_blocked(
     localisation_setup, metric
 ):
     """Only the localisation group has this requirement."""
     from xai4tsc.evaluation import QuantusEvaluator, ground_truth_missing
-    from xai4tsc.evaluation.timefrequency_auc import TimeFrequencyAUCEvaluator
 
     _, exp = localisation_setup
     exp.metadata = None
-    evaluator = (
-        TimeFrequencyAUCEvaluator() if metric is None else QuantusEvaluator(metric)
-    )
 
-    assert ground_truth_missing(evaluator, exp) is None
+    assert ground_truth_missing(QuantusEvaluator(metric), exp) is None
+
+
+@pytest.mark.unit
+def test_one_target_without_a_region_for_it_is_not_scorable(localisation_setup):
+    """
+    A target whose samples carry regions only for other classes is a skip.
+
+    The explanation as a whole has ground truth, so only the per-target check sees
+    it; it used to surface as a ValueError and an error row.
+    """
+    from xai4tsc.evaluation import QuantusEvaluator, ground_truth_missing
+    from xai4tsc.evaluation.evaluate import NotScorableError, evaluate
+
+    model, exp = localisation_setup
+    exp.metadata = [{"ground_truth": [{"pos": 0, "len": 4, "classes": [1]}]}] * 4
+    assert ground_truth_missing(QuantusEvaluator(q.PointingGame), exp) is None
+
+    exp.explained_targets = np.zeros(4, dtype=int)  # every sample explains class 0
+    with pytest.raises(NotScorableError) as info:
+        evaluate(
+            QuantusEvaluator(q.PointingGame, **_CHEAP),
+            model=model,
+            explanation=exp,
+            data=exp.data,
+        )
+    assert info.value.reason == "ground_truth"
+    # The metric refuses the same way when called directly, past the check.
+    with pytest.raises(NotScorableError, match="explained class"):
+        QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, exp.data)
 
 
 @pytest.mark.unit

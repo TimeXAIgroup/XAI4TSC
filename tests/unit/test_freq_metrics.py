@@ -13,7 +13,12 @@ import torch
 from torch import nn
 
 from xai4tsc import EvaluatorBase
-from xai4tsc.evaluation.evaluate import METRICS, evaluate
+from xai4tsc.evaluation.evaluate import (
+    METRICS,
+    NotScorableError,
+    check_scorable,
+    evaluate,
+)
 from xai4tsc.evaluation.frequency_evaluate import FrequencyEvaluator
 from xai4tsc.evaluation.timefrequency_auc import (
     TimeFrequencyAUCEvaluator,
@@ -360,8 +365,8 @@ def test_tfauc_per_sample_and_random_baseline():
 
 
 @pytest.mark.unit
-def test_tfauc_no_ground_truth_regions_is_nan():
-    # A sample with no discriminative regions (e.g. the all-zero label) is undefined.
+def test_tfauc_without_any_region_is_not_scorable():
+    # No sample has a region (e.g. all carry the all-zero label): nothing to score.
     t_len, n = 64, 2
     data = np.random.default_rng(3).standard_normal((n, 1, t_len)).astype(np.float32)
     rfft = RFFTransform()
@@ -370,27 +375,33 @@ def test_tfauc_no_ground_truth_regions_is_nan():
     a = np.random.default_rng(4).random((n, 1, n_freq)).astype(np.float32)
     empty_meta = [{"ground_truth": {}, "non_discriminative": []} for _ in range(n)]
     exp = _freq_explanation(a, data, empty_meta, rfft)
-    res = evaluate(
-        TimeFrequencyAUCEvaluator(return_aggregate=True),
-        model=_TinyNet(1, t_len, 2).eval(),
-        explanation=exp,
-        data=data,
-        labels=np.zeros(n, dtype=np.int64),
-    )
-    assert np.isnan(res)
+    with pytest.raises(NotScorableError) as info:
+        evaluate(
+            TimeFrequencyAUCEvaluator(return_aggregate=True),
+            model=_TinyNet(1, t_len, 2).eval(),
+            explanation=exp,
+            data=data,
+            labels=np.zeros(n, dtype=np.int64),
+        )
+    assert info.value.reason == "ground_truth"
 
 
 @pytest.mark.unit
-def test_tfauc_missing_metadata_returns_nan_and_warns(caplog):
+def test_tfauc_without_metadata_is_not_scorable():
     data = np.zeros((2, 1, 8), dtype=np.float32)
     exp = _freq_explanation(
         np.zeros((2, 1, 5), dtype=np.float32), data, None, RFFTransform()
     )
     metric = TimeFrequencyAUCEvaluator()
-    with caplog.at_level("WARNING", logger="xai4tsc.evaluation.timefrequency_auc"):
-        res = metric.evaluate(None, exp, data, np.zeros(2, dtype=np.int64))
-    assert np.isnan(res)
-    assert "ground-truth metadata" in caplog.text
+    with pytest.raises(NotScorableError) as info:
+        check_scorable(metric, exp)
+    assert info.value.reason == "ground_truth"
+    # Called directly, the metric refuses the same way rather than returning nan,
+    # and an empty list is no metadata either.
+    for metadata in (None, []):
+        exp.metadata = metadata
+        with pytest.raises(NotScorableError, match="no metadata"):
+            metric.evaluate(None, exp, data, np.zeros(2, dtype=np.int64))
 
 
 # ── domain-compatibility validation (config_sanity_check) ─────────────────────

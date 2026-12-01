@@ -256,13 +256,16 @@ the entry it would report a plausible score for an explainer it never ran.
 Ground-truth localization
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``LOCALISATION`` metrics compare attributions to a supplied ground truth (GT).
-That means the dataset has to supply the GT, as per-sample metadat. A localization 
-metric on a dataset without GT cannot score it: :func:`~xai4tsc.evaluate` raises
+The ``LOCALISATION`` metrics and ``Time-Frequency AUC`` compare attributions to a
+supplied ground truth (GT); they declare it with
+:attr:`~xai4tsc.evaluation.base.EvaluatorBase.requires_ground_truth`. That means
+the dataset has to supply the GT, as per-sample metadata. A localization metric
+cannot score an explanation none of whose samples has a region for the class it
+explains: :func:`~xai4tsc.evaluate` raises
 :class:`~xai4tsc.evaluation.evaluate.NotScorableError` with the reason (so does a
 metric whose explanation domain or backend does not fit;
 :func:`~xai4tsc.evaluation.evaluate.check_scorable` asks up front), and the runner
-reports it as ``skipped-no-ground-truth``.
+reports it as ``skipped-no-ground-truth``, per target where it splits one.
 
 A dataset that does know records a list of **regions** under ``ground_truth`` in 
 each sample's metadata. A region is **one interval**: ``pos`` and ``len`` define it,

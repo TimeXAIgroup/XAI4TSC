@@ -630,15 +630,42 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                         seed_globals(seed)
                                         # Scored on the class each attribution
                                         # explains: evaluate() takes it from the part.
-                                        result = evaluate(
-                                            evaluator,
-                                            model=model_wrapper,
-                                            explanation=part,
-                                            data=test_data[part.indices],
-                                            call_params=metric_config["call_params"],
-                                            device=device,
-                                            seed=seed,
-                                        )
+                                        try:
+                                            result = evaluate(
+                                                evaluator,
+                                                model=model_wrapper,
+                                                explanation=part,
+                                                data=test_data[part.indices],
+                                                call_params=metric_config[
+                                                    "call_params"
+                                                ],
+                                                device=device,
+                                                seed=seed,
+                                            )
+                                        except NotScorableError as exc:
+                                            # One target can lack ground truth
+                                            # where the explanation as a whole
+                                            # has some.
+                                            logger.info(
+                                                "Skipping %s for %s: %s.",
+                                                metric_name,
+                                                target_label,
+                                                exc.detail,
+                                            )
+                                            metric_rows.append(
+                                                _result_row(
+                                                    dataset_id,
+                                                    model_id,
+                                                    explainer,
+                                                    metric_id,
+                                                    _SKIP_STATUS[exc.reason],
+                                                    seed=seed,
+                                                    target=target_label,
+                                                    samples=len(part.indices),
+                                                    detail=exc.detail,
+                                                )
+                                            )
+                                            continue
                                         score = _aggregate_metric(result)
                                         metric_rows.append(
                                             _result_row(

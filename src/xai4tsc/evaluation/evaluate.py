@@ -228,16 +228,19 @@ def ground_truth_missing(
     declares as discriminative. Most datasets declare none — the discriminative
     region of a real recording is not known — so this is an ordinary unmet
     requirement rather than a failure, and the caller is expected to skip and say
-    so.
+    so. A sample counts only if it has a region for the class its attribution
+    explains, so one target of a multi-label stack can be unscorable while another
+    is not.
 
     Parameters
     ----------
     evaluator : EvaluatorBase
-        The evaluator to check; only a
-        :class:`~xai4tsc.evaluation.base.QuantusEvaluator` for a localisation
-        metric needs ground truth here.
+        The evaluator to check; only one that declares
+        :attr:`~xai4tsc.evaluation.base.EvaluatorBase.requires_ground_truth` needs
+        ground truth.
     explanation : Explanation
-        The explanation to score; its ``metadata`` carries the regions.
+        The explanation to score; its ``metadata`` carries the regions, unless the
+        evaluator was given its own.
 
     Returns
     -------
@@ -245,26 +248,31 @@ def ground_truth_missing(
         A reason the metric cannot be scored, or ``None`` when it can — including
         for every metric that does not need ground truth at all.
     """
-    from ._ground_truth import regions_for_sample
-    from .quantus_groups import quantus_requires_s_batch
+    from ._ground_truth import regions_for_class, regions_for_sample
 
-    if not (
-        isinstance(evaluator, QuantusEvaluator)
-        and quantus_requires_s_batch(evaluator.quantus_class)
-    ):
+    if not evaluator.requires_ground_truth:
         return None
-    if not explanation.metadata:
+    metadata = getattr(evaluator, "metadata", None)
+    if metadata is None:
+        metadata = explanation.metadata
+    if not metadata:
         return (
             "it scores the attribution against the dataset's ground-truth "
             "regions, and this dataset declares none"
         )
     # A ValueError from here is deliberately left to propagate: malformed metadata
     # is a defect, not an unmet requirement, and reporting it as a skip would hide it.
-    if any(regions_for_sample(sample) for sample in explanation.metadata):
+    targets = explanation.explained_targets
+    if any(
+        regions_for_class(
+            regions_for_sample(sample), None if targets is None else targets[i]
+        )
+        for i, sample in enumerate(metadata)
+    ):
         return None
     return (
         "the dataset declares ground-truth regions, but none of the explained "
-        "samples has one"
+        "samples has one for its explained class"
     )
 
 

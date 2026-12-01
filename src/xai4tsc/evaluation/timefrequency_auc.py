@@ -17,7 +17,6 @@ frequency / time-frequency perturbation metrics.
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
@@ -37,8 +36,6 @@ if TYPE_CHECKING:
     from ..utils.fourier_transforms import DomainTransform
     from ..xai._types import Explanation
 
-logger = logging.getLogger(__name__)
-
 
 class TimeFrequencyAUCEvaluator(EvaluatorBase):
     """
@@ -55,8 +52,8 @@ class TimeFrequencyAUCEvaluator(EvaluatorBase):
         (``n_fft`` / ``hop_length``). Read from the explanation when left ``None``.
     metadata : list, optional
         Per-sample dataset metadata aligned to the attribution rows. Read from
-        ``Explanation.metadata`` when left ``None``; required — without it (on either)
-        the metric returns ``nan`` and warns.
+        ``Explanation.metadata`` when left ``None``; required - without it (on either)
+        the metric raises :class:`~xai4tsc.evaluation.evaluate.NotScorableError`.
     return_aggregate : bool
         If ``True`` (default) return the mean AUC over valid samples; otherwise
         return the per-sample AUC list (``nan`` for undefined samples).
@@ -70,6 +67,7 @@ class TimeFrequencyAUCEvaluator(EvaluatorBase):
         Domain.FREQUENCY,
         Domain.TIME_FREQUENCY,
     }
+    requires_ground_truth: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -119,19 +117,25 @@ class TimeFrequencyAUCEvaluator(EvaluatorBase):
         float or list
             Mean AUC over valid samples (``return_aggregate``) or the per-sample
             AUC list. ``nan`` where the metric is undefined / inapplicable.
+
+        Raises
+        ------
+        NotScorableError
+            If there is no ground-truth metadata.
         """
         transform = (
             self.transform if self.transform is not None else explanation.transform
         )
         metadata = self.metadata if self.metadata is not None else explanation.metadata
-        if metadata is None:
-            logger.warning(
-                "TimeFrequencyAUCEvaluator requires per-sample ground-truth metadata "
-                "(Explanation.metadata); none was available — returning nan. "
-                "Use a dataset that provides ground-truth localization "
-                "(e.g. a SyntheticDataset)."
+        if not metadata:
+            from .evaluate import NotScorableError
+
+            raise NotScorableError(
+                "ground_truth",
+                "it scores the attribution against the dataset's ground-truth "
+                "regions, and the explanation carries no metadata",
+                self.metric_name or type(self).__name__,
             )
-            return float("nan") if self.return_aggregate else []
 
         a = self.real_attribution(explanation.exp_values)
         a = np.asarray(a)

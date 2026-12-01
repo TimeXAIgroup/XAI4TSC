@@ -339,10 +339,10 @@ def _generate_explanation(
     # Attach per-sample ground-truth metadata for the explained samples (aligned
     # to explanation.indices) so ground-truth metrics (e.g. TimeFrequencyAUC) can
     # read it via the evaluator's metadata injection.
-    if metadata is not None and explanation is not None:
+    if metadata is not None:
         explanation.metadata = [metadata[int(i)] for i in explanation.indices]
 
-    if explainer_config["save_exp_values"] and explanation is not None:
+    if explainer_config["save_exp_values"]:
         explanation_dir.mkdir(parents=True, exist_ok=True)
         np.save(explanation_dir / "exp_values.npy", explanation.exp_values)
         np.save(explanation_dir / "indices.npy", explanation.indices)

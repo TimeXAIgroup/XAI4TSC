@@ -51,7 +51,7 @@ def generate_explanation(
     data_domain: str | Domain = Domain.TIME,
     threshold: float = 0.5,
     batch_size: int | None = None,
-) -> Explanation | None:
+) -> Explanation:
     """
     Generate an explanation for the given indices or for random samples.
 
@@ -129,6 +129,9 @@ def generate_explanation(
     ------
     TypeError
         If *explainer* is not an :class:`~xai4tsc.xai.ExplainerBase` instance.
+    ValueError
+        If there is nothing to explain (no *indices* and no positive
+        *n_samples*), or an index is out of range.
     """
     if not isinstance(explainer, ExplainerBase):
         raise TypeError(
@@ -155,11 +158,10 @@ def generate_explanation(
         indices = indices[:n_samples]
     elif indices is None or len(indices) == 0:
         if n_samples <= 0:
-            logger.warning(
-                "Supplied no indices to explain nor a sample count for "
-                "random explanations, aborting."
+            raise ValueError(
+                "Nothing to explain: pass 'indices', or a positive 'n_samples' "
+                f"for random samples (got n_samples={n_samples})."
             )
-            return None
         indices = np.arange(len(data))
         prng.shuffle(indices)
         indices = indices[:n_samples]

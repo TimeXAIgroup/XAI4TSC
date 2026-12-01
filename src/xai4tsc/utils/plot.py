@@ -108,6 +108,11 @@ def plot_relevance(
     -------
     Path or None
         Path to the last saved file, or ``None`` if not saved.
+
+    Raises
+    ------
+    ValueError
+        If *signal* and *relevance* differ in their number of dimensions.
     """
     _check_option("rel_type", rel_type, RelType)
     if rel_type_kwargs is None:
@@ -117,12 +122,10 @@ def plot_relevance(
 
     # input dimension checks
     if len(signal.shape) != len(relevance.shape):
-        logger.error(
-            "Signal %s and relevance %s dimension mismatch",
-            signal.shape,
-            relevance.shape,
+        raise ValueError(
+            f"signal {signal.shape} and relevance {relevance.shape} dimension "
+            "mismatch: they need the same number of dimensions."
         )
-        return None
     if len(signal.shape) == 2:
         logger.warning("Input is missing one dimension, assuming batch size = 1.")
         signal = signal[np.newaxis, ...]
@@ -459,17 +462,19 @@ def plot_relevance_tf(
     -------
     Path or None
         Path to the last saved file, or ``None`` if not saved.
+
+    Raises
+    ------
+    ValueError
+        If *signal* or *relevance* is not 4-D.
     """
     signal = np.abs(np.asarray(signal))
     relevance = np.abs(np.asarray(relevance))
     if signal.ndim != 4 or relevance.ndim != 4:
-        logger.error(
+        raise ValueError(
             "plot_relevance_tf expects 4-D (B, C, n_freq, n_time) arrays, got "
-            "signal %s and relevance %s.",
-            signal.shape,
-            relevance.shape,
+            f"signal {signal.shape} and relevance {relevance.shape}."
         )
-        return None
 
     batch_size, channels = signal.shape[0], signal.shape[1]
 
@@ -541,14 +546,18 @@ def plot_perturbation_curve(
     -------
     Path or None
         The saved file path, or ``None`` if not saved.
+
+    Raises
+    ------
+    ValueError
+        If *scores* is not 2-D.
     """
     scores = np.asarray(scores, dtype=float)
     if scores.ndim != 2:
-        logger.error(
-            "plot_perturbation_curve expects 2-D (n_samples, n_steps) scores, got %s.",
-            scores.shape,
+        raise ValueError(
+            "plot_perturbation_curve expects 2-D (n_samples, n_steps) scores, "
+            f"got {scores.shape}."
         )
-        return None
 
     fraction = np.linspace(0.0, 1.0, scores.shape[1])
     _, ax = plt.subplots(figsize=(8, 6), dpi=300, layout="constrained")

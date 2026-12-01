@@ -80,13 +80,11 @@ def test_point_size_override_is_honoured(tmp_path):
 
 
 @pytest.mark.unit
-def test_plot_relevance_dimension_mismatch_returns_none(tmp_path, caplog):
+def test_plot_relevance_dimension_mismatch_raises(tmp_path):
     signal = np.zeros((1, 1, 20), dtype=np.float32)
     relevance = np.zeros((1, 20), dtype=np.float32)  # one fewer axis
-    with caplog.at_level("ERROR", logger="xai4tsc.utils.plot"):
-        out = plot_relevance(signal, relevance, save_path=tmp_path / "r.png")
-    assert out is None
-    assert "mismatch" in caplog.text.lower()
+    with pytest.raises(ValueError, match="mismatch"):
+        plot_relevance(signal, relevance, save_path=tmp_path / "r.png")
 
 
 @pytest.mark.unit

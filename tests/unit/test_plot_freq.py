@@ -126,7 +126,8 @@ def test_save_path_names_per_sample(tmp_path, as_str, plot, shape, name, expecte
 @pytest.mark.unit
 def test_plot_relevance_tf_rejects_non_4d(tmp_path):
     bad = np.zeros((1, 1, 10), dtype=np.float32)
-    assert plot_relevance_tf(bad, bad, save_path=tmp_path / "x.png") is None
+    with pytest.raises(ValueError, match="4-D"):
+        plot_relevance_tf(bad, bad, save_path=tmp_path / "x.png")
 
 
 # ── plot_exp domain dispatch ──────────────────────────────────────────────────
@@ -182,7 +183,8 @@ def test_plot_perturbation_curve_without_labels(tmp_path):
 
 @pytest.mark.unit
 def test_plot_perturbation_curve_rejects_non_2d(tmp_path):
-    assert plot_perturbation_curve(np.zeros((3,)), save_path=tmp_path / "x.png") is None
+    with pytest.raises(ValueError, match="2-D"):
+        plot_perturbation_curve(np.zeros((3,)), save_path=tmp_path / "x.png")
 
 
 @pytest.mark.unit

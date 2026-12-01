@@ -88,44 +88,18 @@ def test_empty_indices_samples_positive_selects_random(monkeypatch):
 
 
 @pytest.mark.unit
-def test_empty_indices_nonpositive_samples_returns_none(monkeypatch, caplog):
-    called = {"hit": False}
-
-    def _should_not_run(**_kwargs):
-        called["hit"] = True
-        return "SENTINEL"
-
-    monkeypatch.setattr(xai_explain, "_get_explanation", _should_not_run)
-
-    with caplog.at_level("WARNING", logger="xai4tsc.xai.explain"):
-        result = generate_explanation(
-            explainer=IntegratedGradientsExplainer(),
-            model=_DummyModel(),
-            data=np.zeros((5, 1, 4), dtype=np.float32),
-            labels=np.arange(5),
-            indices=[],
-            n_samples=0,
-        )
-
-    assert result is None
-    assert called["hit"] is False
-    assert "aborting" in caplog.text.lower()
-
-
-@pytest.mark.unit
-def test_no_indices_and_no_sample_count_returns_none(monkeypatch, caplog):
-    # indices=None used to reach len(None) instead of the warning above.
+@pytest.mark.parametrize("indices", [[], None])
+def test_nothing_to_explain_raises(monkeypatch, indices):
+    # indices=None once reached len(None) instead of this check.
     _patch_get_explanation(monkeypatch)
-    with caplog.at_level("WARNING", logger="xai4tsc.xai.explain"):
-        result = generate_explanation(
+    with pytest.raises(ValueError, match="Nothing to explain"):
+        generate_explanation(
             explainer=IntegratedGradientsExplainer(),
             model=_DummyModel(),
             data=np.zeros((5, 1, 4), dtype=np.float32),
-            indices=None,
+            indices=indices,
             n_samples=0,
         )
-    assert result is None
-    assert "aborting" in caplog.text.lower()
 
 
 @pytest.mark.unit

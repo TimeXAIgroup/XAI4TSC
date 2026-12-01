@@ -1364,8 +1364,10 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
     Raises
     ------
     ValueError
-        If any entry names an unregistered component, or a domain-restricted
-        metric has no explainer that can satisfy it.
+        If any error was recorded, listing all of them: an unregistered component,
+        an explainer that can read none of the configured data domains, or a
+        domain-restricted metric no explainer can satisfy. Only when *issues* is
+        omitted; otherwise the caller's report raises.
     """
     # Load external classes into the runner's tables before validating, so a
     # configured `class_path` component resolves like a built-in.
@@ -1386,60 +1388,61 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
 
     # Component names and entry keys, collected so one run reports all of them.
     _validate_entries(config, issues)
-    if own_report:
-        issues.report()
 
     # Domain compatibility. Every configured dataset declares the domain its arrays
     # are in, which is the domain the model consumes, so it decides two things:
     # which explainers can read it, and what a plain attributor's explanation ends up
     # in. Both are static, so both are checked here rather than failing per dataset.
     from xai4tsc.evaluation.evaluate import required_domains_for
+    from xai4tsc.xai.explain import NotExplainableError, check_explainable
 
     data_domains = _configured_data_domains(config)
 
     explainer_domains: set = set()
-    for exp_conf in config["explanation_config"]["explainers"]:
+    for index, exp_conf in enumerate(config["explanation_config"]["explainers"]):
         # A missing or renamed identity key is already in the report.
         cls = EXPLAINERS.get(str(exp_conf.get("explainer", "")).lower())
         if cls is None:
             continue
-        accepted = getattr(cls, "accepts_data_domains", set())
-        unreadable = data_domains - accepted if accepted else set()
-        if accepted and not (data_domains & accepted):
-            err_msg = (
-                f"Explainer '{exp_conf['explainer']}' consumes "
-                f"{{{', '.join(sorted(d.value for d in accepted))}}} data, but no "
-                "configured dataset provides it."
-            )
-            logger.error(err_msg)
-            raise ValueError(err_msg)
-        if unreadable:
-            logger.warning(
-                "Explainer '%s' cannot consume %s data; those datasets will fail.",
-                exp_conf["explainer"],
-                ", ".join(sorted(d.value for d in unreadable)),
-            )
+        where = f"explanation_config.explainers[{index}] ('{exp_conf['explainer']}')"
+        readable: set = set()
+        refusals = []
+        for data_domain in sorted(data_domains, key=lambda d: d.value):
+            try:
+                check_explainable(cls, data_domain)
+                readable.add(data_domain)
+            except NotExplainableError as err:
+                refusals.append(str(err))
+        for refusal in refusals:
+            if readable:
+                issues.warn(where, f"{refusal} Those datasets will fail.")
+            else:
+                issues.error(where, refusal)
         # A plain attributor explains in whichever domain the data is, so its
         # capability is the set of configured data domains, not its declared default.
         if getattr(cls, "explains_in_data_domain", False):
-            explainer_domains |= data_domains & accepted if accepted else data_domains
+            explainer_domains |= readable
         else:
             explainer_domains |= getattr(cls, "explanation_domains", set())
-    for metric_conf in config.get("evaluation_config", {}).get("metrics", []):
+    for index, metric_conf in enumerate(
+        config.get("evaluation_config", {}).get("metrics", [])
+    ):
         # A metric tied to the model-native domain is satisfiable by any configured
         # data domain; the per-pair runtime check uses the explanation's own.
         required: set = set()
         for data_domain in data_domains:
+            # An unregistered or missing name is already in the report.
             required |= required_domains_for(
-                METRICS.get(metric_conf["metric"]), data_domain
+                METRICS.get(metric_conf.get("metric")), data_domain
             )
         if required and not (required & explainer_domains):
-            err_msg = (
-                f"Metric '{metric_conf['metric']}' requires an explanation in "
-                f"domain(s) {{{', '.join(d.value for d in required)}}}, but no "
-                "configured explainer produces one."
+            issues.error(
+                f"evaluation_config.metrics[{index}] ('{metric_conf['metric']}')",
+                f"requires an explanation in domain(s) "
+                f"{{{', '.join(d.value for d in required)}}}, but no configured "
+                "explainer produces one.",
             )
-            logger.error(err_msg)
-            raise ValueError(err_msg)
 
-    return True
+    if own_report:
+        issues.report()
+    return not issues.errors

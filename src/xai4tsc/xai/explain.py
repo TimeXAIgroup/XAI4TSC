@@ -34,6 +34,78 @@ Targets = Literal["predicted", "label", "all"]
 logger = logging.getLogger(__name__)
 
 
+class NotExplainableError(ValueError):
+    """
+    An explainer cannot consume data in this domain, whatever its settings.
+
+    Raised by :func:`check_explainable` and so by :func:`generate_explanation`. It is
+    an unmet requirement rather than a defect: a caller pairing many explainers with
+    many datasets can catch it and leave the pairing out.
+
+    Parameters
+    ----------
+    explainer : str
+        The explainer's name, for the message.
+    accepted : set of Domain
+        The data domains the explainer can consume.
+    data_domain : Domain
+        The domain the data is in.
+
+    Attributes
+    ----------
+    accepted : set of Domain
+        As passed.
+    data_domain : Domain
+        As passed.
+    """
+
+    def __init__(
+        self, explainer: str, accepted: set[Domain], data_domain: Domain
+    ) -> None:
+        """Store the domains and build the message."""
+        super().__init__(
+            f"Explainer '{explainer}' consumes "
+            f"{sorted(d.value for d in accepted)} data, but the data is "
+            f"{data_domain.value}."
+        )
+        self.accepted = accepted
+        self.data_domain = data_domain
+
+
+def check_explainable(
+    explainer: ExplainerBase | type[ExplainerBase], data_domain: str | Domain
+) -> None:
+    """
+    Raise if *explainer* cannot consume *data_domain* data; return ``None`` if it can.
+
+    A domain-changing explainer transforms its input, so it can only start from a
+    domain it knows how to transform; anything else would transform data that is
+    already in the target domain. It reads
+    :attr:`~xai4tsc.xai.ExplainerBase.accepts_data_domains`, where an empty set
+    means any domain.
+
+    Parameters
+    ----------
+    explainer : ExplainerBase or ExplainerBase subclass
+        The explainer, or its class to check before building it. A class answers
+        with its class-level declaration; a generic wrapper takes its base's domains
+        only when built, so its class accepts any domain and the instance is checked
+        again when it explains.
+    data_domain : str or Domain
+        The domain the data is in, i.e. the domain the model consumes.
+
+    Raises
+    ------
+    NotExplainableError
+        If *data_domain* is not among the accepted domains.
+    """
+    data_domain = Domain(data_domain)
+    accepted = explainer.accepts_data_domains
+    if accepted and data_domain not in accepted:
+        name = getattr(explainer, "__name__", type(explainer).__name__)
+        raise NotExplainableError(name, set(accepted), data_domain)
+
+
 def generate_explanation(
     explainer: ExplainerBase,
     model: ModelBase,
@@ -310,21 +382,11 @@ def _get_explanation(
 
     Raises
     ------
-    ValueError
+    NotExplainableError
         If the explainer cannot consume data in *data_domain*.
     """
     data_domain = Domain(data_domain)
-
-    # A domain-changing explainer transforms its input, so it can only start from a
-    # domain it knows how to transform; anything else would transform data that is
-    # already in the target domain. An empty set means "any domain".
-    accepted = explainer.accepts_data_domains
-    if accepted and data_domain not in accepted:
-        raise ValueError(
-            f"Explainer '{type(explainer).__name__}' consumes "
-            f"{sorted(d.value for d in accepted)} data, but the data is "
-            f"{data_domain.value}."
-        )
+    check_explainable(explainer, data_domain)
 
     # Derive the realized explanation domain. A plain attributor assigns relevance
     # to the features it was given, so its explanation is in the data's own domain.

@@ -27,7 +27,12 @@ from .base import (
     SurrogateExplainer,
     WrapperExplainer,
 )
-from .explain import EXPLAINERS, generate_explanation
+from .explain import (
+    EXPLAINERS,
+    NotExplainableError,
+    check_explainable,
+    generate_explanation,
+)
 from .wrappers import SignExplainer
 
 __all__ = [
@@ -37,10 +42,12 @@ __all__ = [
     "ExplainerBase",
     "Explanation",
     "GradientExplainer",
+    "NotExplainableError",
     "PerturbationExplainer",
     "SignExplainer",
     "SurrogateExplainer",
     "WrapperExplainer",
+    "check_explainable",
     "generate_explanation",
     "is_multi_target",
 ]

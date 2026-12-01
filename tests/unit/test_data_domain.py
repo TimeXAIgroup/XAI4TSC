@@ -15,7 +15,13 @@ from xai4tsc.data.base import DatasetBase
 from xai4tsc.data.datasets import LocalDataset, SynthMultilabelFreqDataset
 from xai4tsc.utils import STFTransform
 from xai4tsc.xai import Domain
-from xai4tsc.xai.explain import EXPLAINERS, _get_explanation
+from xai4tsc.xai.explain import (
+    EXPLAINERS,
+    NotExplainableError,
+    _get_explanation,
+    check_explainable,
+)
+from xai4tsc.xai.explanation_domains import FrequencyExplainer
 from xai4tsc.xai.feature_attribution import IntegratedGradientsExplainer
 
 
@@ -127,8 +133,47 @@ def test_a_lifting_explainer_still_names_its_own_output_domain():
 )
 def test_a_lifting_explainer_is_refused_on_data_it_cannot_transform(method, params):
     # Lifting frequency data into the frequency domain would transform it twice.
-    with pytest.raises(ValueError, match="consumes"):
+    with pytest.raises(NotExplainableError, match="consumes"):
         _explain(method, params, Domain.FREQUENCY)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("explainer", [FrequencyExplainer, FrequencyExplainer()])
+def test_check_explainable_reads_a_class_and_an_instance_alike(explainer):
+    check_explainable(explainer, "time")
+    with pytest.raises(NotExplainableError) as info:
+        check_explainable(explainer, Domain.FREQUENCY)
+    assert info.value.accepted == {Domain.TIME}
+    assert info.value.data_domain is Domain.FREQUENCY
+
+
+@pytest.mark.unit
+def test_an_attributor_accepts_any_domain():
+    for domain in Domain:
+        check_explainable(IntegratedGradientsExplainer, domain)
+
+
+@pytest.mark.unit
+def test_config_lists_every_refusal_with_the_package_message(monkeypatch):
+    # Every shipped dataset is a raw series, so the other domains are patched in.
+    from experiment_runner import config as runner_config
+
+    domains = {Domain.FREQUENCY, Domain.TIME_FREQUENCY}
+    monkeypatch.setattr(runner_config, "_configured_data_domains", lambda _c: domains)
+    cfg = {
+        "general": {},
+        "train_config": {"models": [{"model": "FCN"}]},
+        "explanation_config": {
+            "explainers": [{"explainer": "Frequency"}, {"explainer": "FreqRISE"}]
+        },
+        "evaluation_config": {"metrics": [{"metric": "Complexity"}]},
+    }
+    with pytest.raises(ValueError) as info:
+        runner_config.config_sanity_check(cfg)
+    for explainer in (FrequencyExplainer, EXPLAINERS["freqrise"]):
+        for domain in domains:
+            refusal = NotExplainableError(explainer.__name__, {Domain.TIME}, domain)
+            assert str(refusal) in str(info.value)
 
 
 # ── config validation ─────────────────────────────────────────────────────────

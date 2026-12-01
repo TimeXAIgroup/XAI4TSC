@@ -199,7 +199,10 @@ Second, which explainers can read the data at all:
 :attr:`~xai4tsc.xai.ExplainerBase.accepts_data_domains` declares the domains an
 explainer can consume (empty means any). The domain-lifting explainers consume
 time-domain data only, so pointing one at frequency data is refused rather than
-transforming it a second time.
+transforming it a second time:
+:func:`~xai4tsc.xai.check_explainable` raises
+:class:`~xai4tsc.xai.NotExplainableError` for that pairing, and
+:func:`~xai4tsc.generate_explanation` calls it first.
 
 Metric domains
 ~~~~~~~~~~~~~~

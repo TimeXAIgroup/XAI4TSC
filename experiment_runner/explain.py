@@ -66,8 +66,8 @@ def _resolve_background_data(
 
     Selectors are a runner-only concept (an ndarray cannot live in YAML): the
     table maps ``"train_set"`` / ``"test_set"`` / ``"val_set"`` to the arrays in
-    scope at the call site.  Unknown selectors warn and resolve to ``None`` so
-    the package falls back to a baseline that needs no background.
+    scope at the call site.  Unknown selectors warn and resolve to ``None``, so
+    a baseline that needs background data raises in the package.
 
     Parameters
     ----------

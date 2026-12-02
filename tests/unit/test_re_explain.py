@@ -371,7 +371,7 @@ _STOCHASTIC = {
     ),
     "Random_Frequency": RandomFrequencyExplainer,
     "TSHAP": lambda: TSHAPExplainer(
-        perturb_baseline="random", stride=8, window_length=8
+        perturb_baseline="gaussian", stride=8, window_length=8
     ),
 }
 
@@ -398,7 +398,7 @@ def test_closure_is_pure_for_a_stochastic_explainer(method):
 @pytest.mark.unit
 def test_max_sensitivity_is_nonzero_for_a_stochastic_explainer():
     """
-    TSHAP with the "random" baseline is stochastic *and* input-dependent.
+    TSHAP with the "gaussian" baseline is stochastic *and* input-dependent.
 
     It has to be a time-domain explainer: Max-Sensitivity requires the
     model-native domain, so a frequency attribution is skipped rather than scored.

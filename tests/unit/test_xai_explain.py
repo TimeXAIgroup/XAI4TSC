@@ -214,10 +214,17 @@ def test_generate_explanation_rejects_anything_but_an_explainer_instance(bad):
 # ── data_applicability attribute ──────────────────────────────────────────────────
 
 # Some explainers need a config to build: wrappers (e.g. "sign") need a base, and
-# the time-frequency methods need an STFT transform (no sensible default window).
+# the time-frequency methods need an STFT transform (no sensible default window),
+# and TSHAP's default centroid baseline needs background data.
 # These are excluded from the param-free instance test; their class-level
 # data_applicability is still covered by test_data_applicability_class_level below.
-_CONFIG_REQUIRING = {"sign", "freqrise", "timefrequency", "random_timefrequency"}
+_CONFIG_REQUIRING = {
+    "sign",
+    "freqrise",
+    "timefrequency",
+    "random_timefrequency",
+    "tshap",
+}
 _DIRECT_EXPLAINERS = [k for k in EXPLAINERS if k not in _CONFIG_REQUIRING]
 
 
@@ -250,7 +257,6 @@ def test_data_applicability_class_level(method):
         ("deconvolution", {DataType.AGNOSTIC}),
         ("deeplift", {DataType.AGNOSTIC}),
         ("occlusion", {DataType.AGNOSTIC}),
-        ("tshap", {DataType.TIME_SERIES}),
     ],
 )
 def test_data_applicability_values(method, expected):

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-import inspect
 import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar
@@ -13,7 +12,7 @@ import numpy as np
 import quantus as q
 
 from ..models.base import predict_probs
-from ..utils.utils import dict_to_args
+from ..utils.utils import _accepts_named, dict_to_args
 from ..xai._types import DataType, Domain
 from .quantus_groups import (
     quantus_requires_explain_func,
@@ -98,38 +97,6 @@ def _apply_fraction_params(
         else:
             result[k] = v
     return result
-
-
-def _accepts_named(func: object, name: str) -> bool:
-    """
-    Check whether *func* declares *name* as a real parameter.
-
-    A ``**kwargs`` catch-all does not count. Quantus metrics declare one and then
-    reject anything they do not name, so :func:`~xai4tsc.utils.utils.dict_to_args`
-    cannot be used to decide what is safe to pass them - it keeps every key when the
-    target has ``**kwargs``. This distinguishes "takes it" from "will raise on it".
-
-    Parameters
-    ----------
-    func : object
-        Callable to inspect.
-    name : str
-        Parameter name to look for.
-
-    Returns
-    -------
-    bool
-        ``True`` if *func* names *name* as a positional-or-keyword or keyword-only
-        parameter.
-    """
-    try:
-        param = inspect.signature(func).parameters.get(name)
-    except (TypeError, ValueError):
-        return False
-    return param is not None and param.kind in (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.KEYWORD_ONLY,
-    )
 
 
 class EvaluatorBase(ABC):

@@ -193,3 +193,35 @@ def _check_option[T](name: str, value: T, options: object, hint: str = "") -> T:
         message = f"{name} must be one of {list(allowed)}, got {value!r}."
         raise ValueError(f"{message} {hint}" if hint else message)
     return value
+
+
+def _accepts_named(func: object, name: str) -> bool:
+    """
+    Check whether *func* declares *name* as a real parameter.
+
+    A ``**kwargs`` catch-all does not count. Quantus metrics declare one and then
+    reject anything they do not name, so :func:`~xai4tsc.utils.utils.dict_to_args`
+    cannot be used to decide what is safe to pass them - it keeps every key when the
+    target has ``**kwargs``. This distinguishes "takes it" from "will raise on it".
+
+    Parameters
+    ----------
+    func : object
+        Callable to inspect.
+    name : str
+        Parameter name to look for.
+
+    Returns
+    -------
+    bool
+        ``True`` if *func* names *name* as a positional-or-keyword or keyword-only
+        parameter.
+    """
+    try:
+        param = inspect.signature(func).parameters.get(name)
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )

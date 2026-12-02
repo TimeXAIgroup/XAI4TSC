@@ -1340,7 +1340,7 @@ def test_a_logged_result_replays_through_the_whole_pipeline(
 
     One example per stage, each with randomness of its own: a random split
     (data), a random explained subset (samples), weight init and batch shuffling
-    (model), TSHAP with a random baseline (explainer), and Avg-Sensitivity, which
+    (model), TSHAP with a gaussian baseline (explainer), and Avg-Sensitivity, which
     draws noise and re-explains (metric). Every seed comes from the logfile and
     everything else from the public API, never from runner internals. Each stage
     is compared bit for bit, so a failure names the stage that diverged; then each
@@ -1365,7 +1365,7 @@ def test_a_logged_result_replays_through_the_whole_pipeline(
         "count": 3,
     }
     config["explanation_config"]["default_settings"]["save_exp_values"] = True
-    tshap_params = {"perturb_baseline": "random", "n_perturb_samples": 3}
+    tshap_params = {"perturb_baseline": "gaussian", "n_perturb_samples": 3}
     config["explanation_config"]["explainers"] = [
         {"explainer": "TSHAP", "init_params": dict(tshap_params)}
     ]
@@ -1455,7 +1455,7 @@ def test_a_logged_result_replays_through_the_whole_pipeline(
     for key, value in logged_model.state_dict().items():
         assert torch.equal(value, replayed_model.state_dict()[key]), f"model: {key}"
 
-    # ── samples and explainer: the subset and TSHAP's random baseline ────────
+    # ── samples and explainer: the subset and TSHAP's gaussian baseline ──────
     _seed_globals(seeds[("explainer", "TSHAP")])
 
     def explain(explainer_seed, samples_seed):

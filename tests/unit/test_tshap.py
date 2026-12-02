@@ -61,48 +61,7 @@ def _make_exp(data, encoder=None):
     )
 
 
-# ── baseline_replacement / perturb_func ───────────────────────────────────────
-
-
-@pytest.mark.unit
-def test_baseline_vocabulary():
-    x = np.arange(8, dtype=np.float32).reshape(2, 4)  # (C, T)
-    idx = np.array([1, 2])
-
-    assert np.all(baseline_replacement(x, idx, baseline="black")[:, idx] == 0)
-    assert np.all(baseline_replacement(x, idx, baseline="white")[:, idx] == 1)
-
-    mean_out = baseline_replacement(x, idx, baseline="mean")
-    assert np.allclose(mean_out[:, idx], x.mean(axis=1, keepdims=True))
-
-    ref = np.full_like(x, 9.0)
-    cent = baseline_replacement(x, idx, baseline="centroid", reference=ref)
-    assert np.all(cent[:, idx] == 9.0)
-    assert np.array_equal(cent[:, 0], x[:, 0])  # untouched columns preserved
-
-
-@pytest.mark.unit
-def test_baseline_empty_indices_returns_unmodified_copy():
-    x = np.arange(6, dtype=np.float32).reshape(2, 3)
-    out = baseline_replacement(x, np.array([], dtype=int), baseline="black")
-    assert np.array_equal(out, x)
-    assert out is not x
-
-
-@pytest.mark.unit
-def test_baseline_centroid_without_reference_warns_and_uses_mean(caplog):
-    x = np.arange(6, dtype=np.float32).reshape(2, 3)
-    idx = np.array([0])
-    with caplog.at_level("WARNING", logger="xai4tsc.utils.perturbation"):
-        out = baseline_replacement(x, idx, baseline="centroid", reference=None)
-    assert np.allclose(out[:, idx], x.mean(axis=1, keepdims=True))
-    assert "centroid" in caplog.text.lower()
-
-
-@pytest.mark.unit
-def test_baseline_unknown_raises():
-    with pytest.raises(ValueError, match="Unknown baseline"):
-        baseline_replacement(np.zeros((1, 3)), np.array([0]), baseline="nope")
+# ── perturb_func ──────────────────────────────────────────────────────────────
 
 
 @pytest.mark.unit
@@ -112,13 +71,52 @@ def test_tshap_is_time_series_specific():
 
 @pytest.mark.unit
 def test_tshap_perturb_func_takes_a_callable():
-    def custom(arr, indices, **kwargs):
+    def custom(arr, indices, perturb_baseline, **kwargs):
         return arr
 
-    assert TSHAPExplainer(perturb_func=custom)._perturb_func is custom
-    assert TSHAPExplainer()._perturb_func is baseline_replacement
+    expl = TSHAPExplainer(perturb_func=custom, perturb_baseline="mean")
+    assert expl._perturb_func.func is custom
+    assert TSHAPExplainer(perturb_baseline="mean")._perturb_func.func is (
+        baseline_replacement
+    )
     with pytest.raises(TypeError, match="perturb_func must be a callable"):
         TSHAPExplainer(perturb_func="mean")
+
+
+@pytest.mark.unit
+def test_tshap_binds_only_what_a_contract_function_names():
+    # A Quantus-style function: no shape / rng / reference, kwargs pass through.
+    calls = []
+
+    def custom(arr, indices, perturb_baseline, offset):
+        calls.append((arr.shape, indices.shape, perturb_baseline))
+        out = arr.copy()
+        out[np.arange(len(arr))[:, None], indices] = offset
+        return out
+
+    expl = TSHAPExplainer(
+        perturb_func=custom,
+        perturb_func_kwargs={"offset": 5.0},
+        perturb_baseline="whatever",
+        background_data=np.zeros((2, 2, 6), dtype=np.float32),
+    )
+    x = np.ones((2, 6), dtype=np.float32)
+    x_bar = expl._full_background(x, np.random.default_rng(0))
+    assert calls == [((1, 12), (1, 12), "whatever")]
+    assert x_bar.shape == (2, 6)
+    assert np.all(x_bar == 5.0)
+
+
+@pytest.mark.unit
+def test_tshap_passes_perturb_func_kwargs_to_baseline_replacement():
+    x = np.array([[0.0, 2.0], [10.0, 30.0]], dtype=np.float32)  # (C, T)
+    shared = TSHAPExplainer(perturb_baseline="mean")
+    per_ch = TSHAPExplainer(
+        perturb_baseline="mean", perturb_func_kwargs={"per_channel": True}
+    )
+    rng = np.random.default_rng(0)
+    assert np.all(shared._full_background(x, rng) == 10.5)
+    assert np.array_equal(per_ch._full_background(x, rng), [[1, 1], [20, 20]])
 
 
 @pytest.mark.unit
@@ -193,7 +191,10 @@ def test_an_unknown_targets_option_is_rejected():
     data = np.zeros((2, 1, 12), dtype=np.float32)
     with pytest.raises(ValueError, match=r"targets must be one of \[.*'all'"):
         generate_explanation(
-            TSHAPExplainer(), model=_SumModel(), data=data, targets="labels"
+            TSHAPExplainer(perturb_baseline="mean"),
+            model=_SumModel(),
+            data=data,
+            targets="labels",
         )
 
 
@@ -305,10 +306,10 @@ def test_large_stride_still_covers_endpoints():
 
 
 @pytest.mark.unit
-def test_random_baseline_deterministic_with_seed():
+def test_gaussian_baseline_deterministic_with_seed():
     data = np.random.default_rng(6).standard_normal((1, 1, 12)).astype(np.float32)
     kw = dict(
-        perturb_baseline="random",
+        perturb_baseline="gaussian",
         window_length=3,
         stride=1,
         n_perturb_samples=3,
@@ -343,12 +344,41 @@ def test_centroid_constructed_from_background_data():
 
 
 @pytest.mark.unit
-def test_centroid_without_background_falls_back_to_mean(caplog):
-    with caplog.at_level("WARNING", logger="xai4tsc.xai.feature_attribution"):
-        expl = TSHAPExplainer(perturb_baseline="centroid", background_data=None)
-    assert expl.perturb_baseline == "mean"
-    assert expl.centroid is None
-    assert "centroid" in caplog.text.lower()
+def test_centroid_without_background_raises():
+    with pytest.raises(ValueError, match="background_data"):
+        TSHAPExplainer(perturb_baseline="centroid", background_data=None)
+
+
+@pytest.mark.unit
+def test_an_array_baseline_reaches_a_quantus_function():
+    from quantus.functions.perturb_func import (
+        batch_baseline_replacement_by_indices,
+    )
+
+    expl = TSHAPExplainer(
+        perturb_func=batch_baseline_replacement_by_indices,
+        perturb_baseline=np.full((1, 12), 7.0),
+    )
+    x = np.zeros((2, 6), dtype=np.float32)
+    assert np.all(expl._full_background(x, np.random.default_rng(0)) == 7.0)
+
+
+@pytest.mark.unit
+def test_centroid_background_is_the_mean_of_background_data():
+    bg = np.stack([np.full((1, 6), 2.0), np.full((1, 6), 4.0)]).astype(np.float32)
+    expl = TSHAPExplainer(perturb_baseline="centroid", background_data=bg)
+    x = np.zeros((1, 6), dtype=np.float32)
+    assert np.all(expl._full_background(x, np.random.default_rng(0)) == 3.0)
+
+
+@pytest.mark.unit
+def test_black_and_white_are_the_sample_min_and_max():
+    x = np.array([[-2.0, 1.0, 4.0]], dtype=np.float32)
+    rng = np.random.default_rng(0)
+    black = TSHAPExplainer(perturb_baseline="black")._full_background(x, rng)
+    white = TSHAPExplainer(perturb_baseline="white")._full_background(x, rng)
+    assert np.all(black == -2.0)
+    assert np.all(white == 4.0)
 
 
 @pytest.mark.unit
@@ -396,7 +426,7 @@ def test_tshap_explains_a_bare_nn_module():
     bare = nn.Sequential(nn.Flatten(), nn.Linear(16, 2))
     data = np.random.randn(2, 1, 16).astype(np.float32)
 
-    out = TSHAPExplainer(window_length=0.25, stride=4).explain(
+    out = TSHAPExplainer(window_length=0.25, stride=4, perturb_baseline="mean").explain(
         bare, _make_exp(data), "cpu", targets=[1, 1]
     )
 
@@ -410,7 +440,7 @@ def test_tshap_infers_targets_from_a_bare_nn_module():
     bare = nn.Sequential(nn.Flatten(), nn.Linear(16, 2))
     data = np.random.randn(2, 1, 16).astype(np.float32)
 
-    out = TSHAPExplainer(window_length=0.25, stride=4).explain(
+    out = TSHAPExplainer(window_length=0.25, stride=4, perturb_baseline="mean").explain(
         bare, _make_exp(data), "cpu", targets=None
     )
 

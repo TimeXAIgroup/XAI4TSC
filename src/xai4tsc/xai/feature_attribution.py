@@ -7,8 +7,8 @@ over time windows) that queries the model by forward pass alone.
 
 from __future__ import annotations
 
+import functools
 import logging
-from collections.abc import Callable
 from typing import TYPE_CHECKING, ClassVar, Literal
 
 import numpy as np
@@ -23,8 +23,8 @@ from captum.attr import (
 
 from .._random import DEFAULT_SEED, resolve_rng
 from ..models.base import predict_probs
-from ..utils.perturbation import Baseline, baseline_replacement
-from ..utils.utils import _check_option
+from ..utils.perturbation import Baseline, PerturbFunc, baseline_replacement
+from ..utils.utils import _accepts_named, _check_option
 from ._types import DataType
 from .base import GradientExplainer, PerturbationExplainer
 
@@ -230,19 +230,27 @@ class TSHAPExplainer(PerturbationExplainer):
     stride : int
         Compute the Shapley value every ``stride`` window starts and interpolate
         the rest.  ``1`` evaluates every window.
-    perturb_baseline : Baseline
-        Background strategy (see
-        :func:`xai4tsc.utils.perturbation.baseline_replacement`): ``"centroid"``
-        (default), ``"black"``, ``"white"``, ``"mean"`` or ``"random"``.
-        ``"centroid"`` requires *background_data*; without it a warning is
-        emitted and ``"mean"`` is used.
-    perturb_func : callable, optional
-        Override the perturbation function, called as
-        ``perturb_func(x, indices)`` on one ``(C, T)`` series.  ``None`` uses the
-        built-in :func:`baseline_replacement` with *perturb_baseline*.
+    perturb_baseline : Baseline or float
+        Background, passed to *perturb_func* as in a Quantus metric. For the
+        default :func:`~xai4tsc.utils.perturbation.baseline_replacement`: a number,
+        ``"centroid"`` (default, the mean of *background_data*; raises without
+        it), ``"mean"``, ``"min"`` / ``"black"``, ``"max"`` / ``"white"``,
+        ``"uniform"`` or ``"gaussian"``.
+    perturb_func : PerturbFunc, optional
+        Perturbation function following the batched contract
+        ``f(arr=(B, F), indices=(B, k), perturb_baseline=..., **kwargs)``.
+        ``None`` uses :func:`~xai4tsc.utils.perturbation.baseline_replacement`.
+        It is called once over all positions of a flattened ``(1, C*T)`` series,
+        with ``shape`` / ``rng`` / ``reference`` bound only when it names them,
+        and windows are then masked with ``np.where`` over that background, so it
+        must be pointwise: a position's value may not depend on which others are
+        replaced.
+    perturb_func_kwargs : dict, optional
+        Further keyword arguments for *perturb_func*, e.g.
+        ``{"per_channel": True}``.
     n_perturb_samples : int
         Number of background draws to average over (Eq. 8).  Only meaningful for
-        the stochastic ``"random"`` baseline.
+        a stochastic baseline such as ``"gaussian"`` or ``"uniform"``.
     channel_mode : str
         ``"shared"`` (default) — a window spans all channels and one Shapley
         value is broadcast to every channel (cost independent of ``C``).
@@ -261,12 +269,12 @@ class TSHAPExplainer(PerturbationExplainer):
         samples from has to be resolved before it reaches here, and passing one
         raises.
     seed : int or None
-        Seed for the ``"random"`` baseline, :data:`~xai4tsc.DEFAULT_SEED` by
+        Seed for a stochastic baseline, :data:`~xai4tsc.DEFAULT_SEED` by
         default. A local generator is built from it on every :meth:`explain`
         call, so an attribution is a pure function of
         ``(model, data, params, seed)``. ``None`` draws from OS entropy and is
-        not reproducible. Unused by the default ``"centroid"`` baseline, which
-        draws nothing.
+        not reproducible. Unused by a baseline that draws nothing, such as the
+        default ``"centroid"``.
     batch_size : int, optional
         Series per forward pass when scoring the masked variants of a sample,
         about twice the number of evaluated window starts (``T / stride``). On a
@@ -283,8 +291,9 @@ class TSHAPExplainer(PerturbationExplainer):
         self,
         window_length: float | int = 0.1,
         stride: int = 5,
-        perturb_baseline: Baseline = "centroid",
-        perturb_func: Callable | None = None,
+        perturb_baseline: Baseline | float = "centroid",
+        perturb_func: PerturbFunc | None = None,
+        perturb_func_kwargs: dict | None = None,
         n_perturb_samples: int = 1,
         channel_mode: ChannelMode = "shared",
         roi: bool = False,
@@ -293,7 +302,8 @@ class TSHAPExplainer(PerturbationExplainer):
         batch_size: int | None = None,
     ) -> None:
         _check_option("channel_mode", channel_mode, ChannelMode)
-        _check_option("perturb_baseline", perturb_baseline, Baseline)
+        if perturb_func is None and isinstance(perturb_baseline, str):
+            _check_option("perturb_baseline", perturb_baseline, Baseline)
         if perturb_func is not None and not callable(perturb_func):
             raise TypeError(
                 f"perturb_func must be a callable, got {type(perturb_func).__name__} "
@@ -315,19 +325,28 @@ class TSHAPExplainer(PerturbationExplainer):
         self.batch_size = batch_size
 
         self.perturb_baseline = perturb_baseline
-        self.centroid: np.ndarray | None = None
-        if perturb_baseline == "centroid":
-            if isinstance(background_data, np.ndarray):
-                self.centroid = background_data.mean(axis=0).astype(np.float32)
-            else:
-                logger.warning(
-                    "perturb_baseline='centroid' but no background_data "
-                    "supplied; falling back to 'mean'."
-                )
-                self.perturb_baseline = "mean"
+        self.centroid: np.ndarray | None = (
+            None
+            if background_data is None
+            else background_data.mean(axis=0).astype(np.float32)
+        )
+        is_centroid = (
+            isinstance(perturb_baseline, str) and perturb_baseline == "centroid"
+        )
+        if is_centroid and self.centroid is None:
+            raise ValueError(
+                "perturb_baseline='centroid' needs background_data, the samples "
+                "whose mean is the background."
+            )
 
-        self._perturb_func: Callable = perturb_func or baseline_replacement
-        self._is_baseline_func = self._perturb_func is baseline_replacement
+        func = perturb_func or baseline_replacement
+        self._perturb_func = functools.partial(
+            func,
+            **{**(perturb_func_kwargs or {}), "perturb_baseline": perturb_baseline},
+        )
+        self._bound_names = {
+            n for n in ("shape", "rng", "reference") if _accepts_named(func, n)
+        }
 
     # ── public API ───────────────────────────────────────────────────────────
 
@@ -445,17 +464,18 @@ class TSHAPExplainer(PerturbationExplainer):
         return predict_probs(model, batch, self.batch_size)[:, target]
 
     def _full_background(self, x: np.ndarray, prng: np.random.Generator) -> np.ndarray:
-        """Replace every timestep of *x* with the chosen baseline → ``x̄``."""
-        all_idx = np.arange(x.shape[1])
-        if self._is_baseline_func:
-            return self._perturb_func(
-                x,
-                all_idx,
-                baseline=self.perturb_baseline,
-                reference=self.centroid,
-                prng=prng,
-            )
-        return self._perturb_func(x, all_idx)
+        """Replace every position of *x* with the background → ``x̄``."""
+        flat = x.reshape(1, -1)
+        bind = {
+            "shape": x.shape,
+            "rng": prng,
+            "reference": None if self.centroid is None else self.centroid.reshape(-1),
+        }
+        kwargs = {
+            k: v for k, v in bind.items() if k in self._bound_names and v is not None
+        }
+        indices = np.arange(flat.shape[1])[None]
+        return self._perturb_func(arr=flat, indices=indices, **kwargs).reshape(x.shape)
 
     # ── aggregation & ROI ────────────────────────────────────────────────────
 

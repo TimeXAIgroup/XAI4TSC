@@ -21,7 +21,7 @@ def test_build_perturb_func_rejects_anything_else(name):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["black", "white", "mean", "centroid", "random"])
+@pytest.mark.parametrize("name", ["black", "white", "mean", "centroid", "uniform"])
 def test_a_baseline_name_on_a_quantus_metric_is_rejected(name):
     # A baseline name used to reach Quantus as TSHAP's (C, T) function; the message
     # says what to write instead. Raised before the metric runs.

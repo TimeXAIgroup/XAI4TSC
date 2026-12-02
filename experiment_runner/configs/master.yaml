@@ -375,15 +375,18 @@ explanation_config:
                             #   window_length: 0.1         float in (0,1] = fraction of T, or int
                             #   stride: 5                  Shapley every `stride` window start,
                             #     interpolated in between
-                            #   perturb_baseline: "centroid"   background: centroid (needs
-                            #     background_data) | black | white | mean | random
+                            #   perturb_baseline: "centroid"   background: centroid (raises
+                            #     without background_data) | mean | min | max | black (= min)
+                            #     | white (= max) | uniform | gaussian | a number
+                            #   perturb_func_kwargs: null    extra baseline_replacement options,
+                            #     e.g. {per_channel: true} for per-channel statistics
                             #   n_perturb_samples: 1       background draws to average (Eq. 8);
-                            #     only meaningful for "random"
+                            #     only meaningful for "gaussian" or "uniform"
                             #   channel_mode: "shared"     one value per window, broadcast; or
                             #     "per_channel" (C x cost)
                             #   roi: false                 true = TSHAP-ROI region attribution
                             #     (Algorithm 2; sharper, higher precision)
-                            #   seed: 0xDEADBEEF           seed for the "random" baseline; a local
+                            #   seed: 0xDEADBEEF           seed for a stochastic baseline; a local
                             #     generator is rebuilt per call, so repeated explanations agree
                             #   batch_size: null           series per forward pass over the masked
                             #     variants (~2 T / stride per sample); null = one pass

@@ -427,6 +427,60 @@ def _display_names(names: Sequence[str] | None, n_classes: int) -> list[str]:
     return resolved
 
 
+def _check_output_activation(
+    cls: type,
+    model: "ModelBase",
+    signature: inspect.Signature,
+    bound: inspect.BoundArguments,
+) -> None:
+    """
+    Check that a model's constructor declares ``output_activation`` and passes it on.
+
+    Parameters
+    ----------
+    cls : type
+        The model class, named in the message.
+    model : ModelBase
+        The constructed model.
+    signature : inspect.Signature
+        Signature of the outermost constructor.
+    bound : inspect.BoundArguments
+        The constructor arguments, defaults applied.
+
+    Raises
+    ------
+    TypeError
+        If the constructor has neither an ``output_activation`` parameter nor
+        ``**kwargs``, or the built model's ``output_activation`` differs from the
+        value it was given.
+    """
+    var_keyword = next(
+        (
+            name
+            for name, param in signature.parameters.items()
+            if param.kind is inspect.Parameter.VAR_KEYWORD
+        ),
+        None,
+    )
+    if "output_activation" in signature.parameters:
+        expected = bound.arguments["output_activation"]
+    elif var_keyword is not None:
+        expected = bound.arguments[var_keyword].get("output_activation")
+    else:
+        raise TypeError(
+            f"{cls.__name__}.__init__ takes no output_activation parameter, so "
+            'the model is stuck on "softmax" and its checkpoints cannot record '
+            'the value. Add output_activation="softmax" '
+            "and pass it on with super().__init__(output_activation=...)."
+        )
+    if expected is not None and model.output_activation != expected:
+        raise TypeError(
+            f"{cls.__name__} was given output_activation={expected!r} but built "
+            f"with {model.output_activation!r}. Pass it on with "
+            "super().__init__(output_activation=output_activation)."
+        )
+
+
 class _RecordsInitParams(ABCMeta):
     """
     Metaclass of :class:`ModelBase`: record the constructor arguments of every model.
@@ -452,11 +506,20 @@ class _RecordsInitParams(ABCMeta):
         -------
         ModelBase
             The constructed model, with ``_init_params`` set.
+
+        Raises
+        ------
+        TypeError
+            If the constructor takes neither ``output_activation`` nor
+            ``**kwargs``, or does not pass the value on to
+            :class:`ModelBase`: the model would keep ``"softmax"`` whatever its
+            caller asked for, and its checkpoints could not record the value.
         """
         model = super().__call__(*args, **kwargs)
         signature = inspect.signature(model.__init__)
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
+        _check_output_activation(cls, model, signature, bound)
         params = {}
         for name, value in bound.arguments.items():
             kind = signature.parameters[name].kind
@@ -516,8 +579,13 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
     Example::
 
         class MyCNN(ModelBase):
-            def __init__(self, in_channels: int, num_classes: int):
-                super().__init__()
+            def __init__(
+                self,
+                in_channels: int,
+                num_classes: int,
+                output_activation: OutputActivation = "softmax",
+            ):
+                super().__init__(output_activation=output_activation)
                 self.conv = nn.Conv1d(in_channels, 32, kernel_size=3, padding=1)
                 self.fc = nn.Linear(32, num_classes)
 
@@ -1066,8 +1134,10 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         Raises
         ------
         ValueError
-            If the loss cannot score this model's output, or reads the targets as
-            something other than what they are.
+            If the loss cannot score this model's output, reads the targets as
+            something other than what they are, or ``output_activation`` does not
+            fit them (multi-hot rows need ``"sigmoid"``, class indices
+            ``"softmax"``).
         """
         if len(data) == 0:
             return
@@ -1081,6 +1151,15 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
                 "different objective. Use nn.BCEWithLogitsLoss (loss_func: "
                 '"bcewithlogits") for per-output targets, or encode the labels to '
                 "class indices."
+            )
+        wanted = "sigmoid" if y_batch.ndim > 1 else "softmax"
+        if self.output_activation != wanted:
+            kind = "multi-hot rows" if y_batch.ndim > 1 else "class indices"
+            raise ValueError(
+                f"The targets are {kind} {tuple(y_batch.shape)}, but "
+                f"{type(self).__name__} has output_activation="
+                f"{self.output_activation!r}, so its probabilities and Quantus "
+                f"scores would be wrong. Build it with output_activation={wanted!r}."
             )
         was_training = self.training
         self.eval()

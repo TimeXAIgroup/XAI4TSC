@@ -59,8 +59,10 @@ def _build(config, device="cpu", save_path=None):
 class _TinyModel(ModelBase):
     """Minimal concrete ModelBase used for registry/save tests."""
 
-    def __init__(self, in_channels: int = 1, num_classes: int = 2):
-        super().__init__()
+    def __init__(
+        self, in_channels: int = 1, num_classes: int = 2, output_activation="softmax"
+    ):
+        super().__init__(output_activation=output_activation)
         self.fc = nn.Linear(in_channels, num_classes)
 
     def forward(self, x):
@@ -865,11 +867,11 @@ def test_recorded_params_include_defaults_not_only_what_was_passed():
 
 @pytest.mark.unit
 def test_a_custom_model_is_recorded_without_calling_anything(tmp_path):
-    # No call in __init__ and no constructor arguments: the empty record still
+    # No call in __init__ and no architecture arguments: the record still
     # writes a sidecar, so the class alone reloads the checkpoint.
     class _Plain(ModelBase):
-        def __init__(self):
-            super().__init__()
+        def __init__(self, output_activation="softmax"):
+            super().__init__(output_activation=output_activation)
             self.fc = nn.Linear(1, 2)
 
         def forward(self, x):
@@ -879,7 +881,7 @@ def test_a_custom_model_is_recorded_without_calling_anything(tmp_path):
 
     reloaded = load_model(tmp_path / "_Plain_epoch_1.pt", _Plain)
 
-    assert reloaded._init_params == {}
+    assert reloaded._init_params == {"output_activation": "softmax"}
 
 
 @pytest.mark.unit
@@ -893,13 +895,61 @@ def test_a_subclass_of_a_builtin_records_its_own_arguments():
     model = _Wide(width=8, in_channels=1, num_classes=2)
 
     assert model._init_params == {"width": 8, "in_channels": 1, "num_classes": 2}
+    # The value passed through **kwargs reaches ModelBase.
+    sigmoid = _Wide(in_channels=1, num_classes=2, output_activation="sigmoid")
+    assert sigmoid.output_activation == "sigmoid"
+
+
+@pytest.mark.unit
+def test_a_constructor_without_output_activation_raises():
+    # The runner's inferred "sigmoid" would be dropped and the model stay softmax.
+    class _NoActivation(ModelBase):
+        def __init__(self, num_classes: int = 2):
+            super().__init__()
+            self.fc = nn.Linear(1, num_classes)
+
+        def forward(self, x):
+            return self.fc(x.mean(-1))
+
+    with pytest.raises(TypeError, match=r"_NoActivation.*no output_activation"):
+        _NoActivation()
+
+
+@pytest.mark.unit
+def test_an_output_activation_not_passed_on_raises():
+    class _Swallowed(ModelBase):
+        def __init__(self, output_activation="softmax"):
+            super().__init__()
+            self.fc = nn.Linear(1, 2)
+
+        def forward(self, x):
+            return self.fc(x.mean(-1))
+
+    _Swallowed()  # the default happens to match
+    with pytest.raises(TypeError, match=r"_Swallowed.*'sigmoid'.*'softmax'"):
+        _Swallowed(output_activation="sigmoid")
+
+
+@pytest.mark.unit
+def test_an_output_activation_dropped_from_kwargs_raises():
+    class _Dropped(ModelBase):
+        def __init__(self, **kwargs):
+            super().__init__()
+            self.fc = nn.Linear(1, 2)
+
+        def forward(self, x):
+            return self.fc(x.mean(-1))
+
+    _Dropped()  # nothing passed, nothing to check
+    with pytest.raises(TypeError, match=r"_Dropped.*'sigmoid'.*'softmax'"):
+        _Dropped(output_activation="sigmoid")
 
 
 @pytest.mark.unit
 def test_extra_positional_arguments_warn_and_record_nothing(tmp_path):
     class _Variadic(ModelBase):
-        def __init__(self, *sizes):
-            super().__init__()
+        def __init__(self, *sizes, output_activation="softmax"):
+            super().__init__(output_activation=output_activation)
             self.fc = nn.Linear(1, 2)
 
         def forward(self, x):
@@ -955,8 +1005,10 @@ def test_unencodable_init_params_skip_the_sidecar_and_name_the_key(tmp_path, cap
     # A directly built model can be handed anything, unlike a YAML config. Say
     # which argument is the problem instead of writing a truncated config.
     class _Unencodable(ModelBase):
-        def __init__(self, in_channels: int = 1, transform=None):
-            super().__init__()
+        def __init__(
+            self, in_channels: int = 1, transform=None, output_activation="softmax"
+        ):
+            super().__init__(output_activation=output_activation)
             self.fc = nn.Linear(in_channels, 2)
 
         def forward(self, x):
@@ -1635,9 +1687,8 @@ def test_subset_and_bit_accuracy_are_what_they_claim(tmp_path):
     class _Fixed(ModelBase):
         """Emits a fixed logit pattern: output 0 always on, 1 and 2 always off."""
 
-        def __init__(self):
-            super().__init__()
-            self.output_activation = "sigmoid"
+        def __init__(self, output_activation="sigmoid"):
+            super().__init__(output_activation=output_activation)
             self.unused = nn.Linear(1, 1)
 
         def forward(self, x):

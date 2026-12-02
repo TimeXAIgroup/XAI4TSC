@@ -35,8 +35,11 @@ def _batch(n_classes=2, multi_label=False):
     return data, labels
 
 
-def _model(tmp_path, n_classes=2):
-    model = FCN(**{**_TINY_FCN, "num_classes": n_classes})
+def _model(tmp_path, n_classes=2, output_activation="softmax"):
+    model = FCN(
+        **{**_TINY_FCN, "num_classes": n_classes},
+        output_activation=output_activation,
+    )
     return model.configure(device="cpu", save_path=tmp_path)
 
 
@@ -156,6 +159,22 @@ def test_an_index_loss_against_per_output_targets_raises(tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("multi_label", "activation", "wanted"),
+    [(True, "softmax", "'sigmoid'"), (False, "sigmoid", "'softmax'")],
+)
+def test_an_output_activation_that_does_not_fit_the_targets_raises(
+    tmp_path, multi_label, activation, wanted
+):
+    # Training on logits would run fine; probabilities and Quantus scores would not.
+    data, labels = _batch(n_classes=2, multi_label=multi_label)
+    loss = nn.BCEWithLogitsLoss() if multi_label else nn.CrossEntropyLoss()
+    model = _model(tmp_path, n_classes=2, output_activation=activation)
+    with pytest.raises(ValueError, match=f"output_activation={wanted}"):
+        model.train_model((data, labels), loss_func=loss, **_HP)
+
+
+@pytest.mark.unit
 def test_a_mismatched_loss_raises_before_the_first_epoch(tmp_path, caplog):
     # Layer 1: any other mismatch becomes a startup error naming both sides.
     data, labels = _batch()
@@ -183,9 +202,8 @@ def test_per_output_targets_train_with_bcewithlogits(tmp_path, caplog):
     # at the tensor boundary, and an accuracy that is reported per output.
     data, labels = _batch(n_classes=3, multi_label=True)
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
-        model = _model(tmp_path, n_classes=3).train_model(
-            (data, labels), loss_func=nn.BCEWithLogitsLoss(), **_HP
-        )
+        model = _model(tmp_path, n_classes=3, output_activation="sigmoid")
+        model.train_model((data, labels), loss_func=nn.BCEWithLogitsLoss(), **_HP)
     assert model.best_epoch is not None
     assert "bit_acc" in caplog.text, "a per-output accuracy must say so"
     assert "nan" not in caplog.text.lower()

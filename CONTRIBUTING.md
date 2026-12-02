@@ -138,8 +138,10 @@ outside the package through `class_name` + `class_path` on its entry, behind
   `forward(x)` taking a `(B, C, T)` tensor and returning `(B, num_classes)`
   **raw logits**. Training, prediction, evaluation, and checkpointing are
   inherited.
-- Take `in_channels` and `num_classes` as constructor parameters (the runner
-  auto-detects and injects them).
+- Take `in_channels`, `num_classes` and `output_activation` as constructor
+  parameters (the runner auto-detects and injects them), and pass
+  `output_activation` on with `super().__init__(output_activation=output_activation)`.
+  A constructor that does not raises `TypeError` at construction.
 - A built-in goes into the `MODELS` catalog (`src/xai4tsc/models/models.py`),
   keyed lowercase.
 

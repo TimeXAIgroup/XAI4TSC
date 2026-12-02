@@ -178,6 +178,11 @@ def quantus_requires_s_batch(quantus_class: type[q.Metric]) -> bool:
 
 
 BLOCKED_BY_BACKEND: dict[type[q.Metric], str] = {
+    q.Completeness: (
+        "it compares the attribution sum with the output difference by exact "
+        "float equality (==), which is false for any approximate attribution "
+        "such as Integrated Gradients"
+    ),
     q.Continuity: (
         "it reshapes a (B, C, T) batch to (B, C, 1, T) and feeds that to the model, "
         "which a 1-D convolutional model cannot accept"
@@ -194,9 +199,19 @@ BLOCKED_BY_BACKEND: dict[type[q.Metric], str] = {
         "it pads over two spatial axes, so the pad width never matches the "
         "axes of a (B, C, T) series"
     ),
+    q.RegionPerturbation: (
+        "Quantus declares it image-only; on a (B, C, T) series each region is "
+        "a time window spanning every channel, so an attribution on the wrong "
+        "channel scores like the right one"
+    ),
     q.ROAD: (
         "its imputation resolves pixel neighbours from a second spatial axis "
         "that a (B, C, T) series does not have"
+    ),
+    q.Selectivity: (
+        "Quantus declares it image-only; on a (B, C, T) series each region is "
+        "a time window spanning every channel, so an attribution on the wrong "
+        "channel scores like the right one"
     ),
     q.SmoothMPRT: (
         "its implementation calls the library's own explain function directly "
@@ -215,6 +230,13 @@ have - super-pixels, quadrants, 2-D padding, pixel neighbourhoods - and raise
 somewhere inside the library. Refusing them here turns an obscure ``IndexError``
 or shape assertion into a stated reason, and keeps them out of the error column
 where they look like something worth fixing.
+
+``Completeness`` returns a boolean per sample from an exact ``==`` between two
+floats, so it reports false for every approximate method however close it is.
+
+``RegionPerturbation`` and ``Selectivity`` run and rank attributions in time
+correctly, but Quantus declares both image-only and their regions cannot tell
+channels apart, so they are refused too.
 
 ``SmoothMPRT`` is the dangerous one and the reason this table is not just about
 shapes: it *returns a number*. It calls the library's own explain function

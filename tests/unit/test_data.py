@@ -501,6 +501,36 @@ def test_multihot_encoder_rejects_1d_input():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("encoder", [MultiHotLabelEncoder, PowersetLabelEncoder])
+@pytest.mark.parametrize("bad", [-1, 2])
+def test_multi_hot_values_other_than_0_and_1_raise(encoder, bad):
+    # A -1 "unknown" sentinel or a typo would otherwise reach the loss as a target.
+    good = np.array([[0, 1], [1, 0]])
+    wrong = np.array([[0, 1], [bad, 0]])
+    with pytest.raises(ValueError, match=rf"0 and 1; got \[{bad}\]"):
+        encoder().fit(wrong)
+    fitted = encoder().fit(good)
+    with pytest.raises(ValueError, match=rf"got \[{bad}\]"):
+        fitted.transform(wrong)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("encoder", [MultiHotLabelEncoder, PowersetLabelEncoder])
+@pytest.mark.parametrize("dtype", [np.int64, np.int32, bool, np.float32, str])
+def test_multi_hot_rows_of_0_and_1_pass_in_any_dtype(encoder, dtype):
+    y = np.array([[0, 1], [1, 0], [1, 1]]).astype(dtype)
+    expected = encoder().fit_transform(np.array([[0, 1], [1, 0], [1, 1]]))
+    np.testing.assert_array_equal(encoder().fit_transform(y), expected)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("encoder", [MultiHotLabelEncoder, PowersetLabelEncoder])
+def test_text_labels_are_checked_after_conversion(encoder):
+    with pytest.raises(ValueError, match=r"0 and 1; got \[2\]"):
+        encoder().fit(np.array([["0", "1"], ["2", "0"]]))
+
+
+@pytest.mark.unit
 def test_multihot_encoder_takes_sklearn_style_class_names():
     y = np.array([[0, 0, 1], [1, 1, 0]])
     enc = MultiHotLabelEncoder(classes=["7Hz", "19Hz", "37Hz"]).fit(y)

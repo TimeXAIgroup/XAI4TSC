@@ -138,7 +138,9 @@ def _multi_hot_rows(y: np.ndarray, encoder_name: str) -> np.ndarray:
     Return *y* as a 2-D multi-hot array, raising if it is not one.
 
     Shared by the two encoders that consume multi-hot rows, so both report the
-    same shape complaint.
+    same complaint. Text such as ``"0"`` / ``"1"`` is converted to integers
+    first. A value other than 0 and 1 (a ``-1`` "unknown" sentinel, a typo) would
+    otherwise reach the loss as a target.
 
     Parameters
     ----------
@@ -150,18 +152,25 @@ def _multi_hot_rows(y: np.ndarray, encoder_name: str) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        *y* as an array, guaranteed 2-D.
+        *y* as an array, guaranteed 2-D and holding only 0 and 1.
 
     Raises
     ------
     ValueError
-        If *y* is not 2-D.
+        If *y* is not 2-D, or holds a value other than 0 and 1.
     """
     arr = np.asarray(y)
     if arr.ndim != 2:
         raise ValueError(
             f"{encoder_name} expects 2-D multi-hot labels (n, n_attrs); "
             f"got shape {arr.shape}."
+        )
+    if arr.dtype.kind in "US":  # labels read from text files
+        arr = arr.astype(np.int64)
+    bad = np.unique(arr[(arr != 0) & (arr != 1)])
+    if bad.size:
+        raise ValueError(
+            f"{encoder_name} expects multi-hot labels of 0 and 1; got {bad.tolist()}."
         )
     return arr
 
@@ -202,7 +211,7 @@ class PowersetLabelEncoder:
 
     def transform(self, y: np.ndarray) -> np.ndarray:
         """Map each multi-hot row to its class index (1-D int64)."""
-        arr = np.asarray(y)
+        arr = _multi_hot_rows(y, type(self).__name__)
         return np.array(
             [self._index[tuple(int(v) for v in row)] for row in arr], dtype=np.int64
         )

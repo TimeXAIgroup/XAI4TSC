@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 import yaml
 from experiment_runner.lookups import METRICS
 from experiment_runner.main import main
@@ -1324,116 +1325,205 @@ def test_logged_metric_seed_matches_the_metrics_csv_column(
         )
 
 
+def _seed_globals(seed: int) -> None:
+    """Reset numpy's and torch's global streams, as the runner does per boundary."""
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
 @pytest.mark.integration
-def test_a_logged_result_is_reproducible_through_the_package(
+def test_a_logged_result_replays_through_the_whole_pipeline(
     tmp_path, monkeypatch, ucr_dataset_path
 ):
     """
-    Read the seeds a run logged, reproduce its score with the package alone.
+    Replay every random stage of one logged result with the package alone.
 
-    This is the claim the `seed` column exists to support, and the only test that
-    closes the loop: everything here comes either from the logfile or from the
-    public API, never from runner internals. The explained subset is drawn at
-    random, so the `samples` seed is load-bearing - which is what makes this a
-    test of the logging change rather than of the explainer.
+    One example per stage, each with randomness of its own: a random split
+    (data), a random explained subset (samples), weight init and batch shuffling
+    (model), TSHAP with a random baseline (explainer), and Avg-Sensitivity, which
+    draws noise and re-explains (metric). Every seed comes from the logfile and
+    everything else from the public API, never from runner internals. Each stage
+    is compared bit for bit, so a failure names the stage that diverged; then each
+    seed is shown to be load-bearing, so no comparison passes for free.
 
-    The checkpoint is reloaded rather than retrained, so a mismatch points at the
-    seeding rather than at training determinism.
+    At each boundary the replay resets the global streams with that boundary's
+    logged seed, as the runner does, and passes the seed wherever the package API
+    takes one.
     """
     monkeypatch.chdir(Path(__file__).parent.parent.parent)
     import quantus as q
 
     from xai4tsc import QuantusEvaluator, evaluate, generate_explanation, resolve_rng
     from xai4tsc.data import UcrUeaDataset
-    from xai4tsc.xai.feature_attribution import IntegratedGradientsExplainer
+    from xai4tsc.xai.feature_attribution import TSHAPExplainer
 
     results_rel = "tests/_runner_seed_replay"
     cache_root = Path(os.environ.get("XAI4TSC_TEST_CACHE", "./tests/cache"))
     config = _resolve_config(cache_root, results_rel)
-    # A random subset, so which samples get explained depends on the samples seed.
     config["explanation_config"]["default_settings"]["samples"] = {
         "type": "random",
         "count": 3,
     }
+    config["explanation_config"]["default_settings"]["save_exp_values"] = True
+    tshap_params = {"perturb_baseline": "random", "n_perturb_samples": 3}
+    config["explanation_config"]["explainers"] = [
+        {"explainer": "TSHAP", "init_params": dict(tshap_params)}
+    ]
+    metric_params = {
+        "nr_samples": 5,
+        "normalise": True,
+        "abs": True,
+        "disable_warnings": True,
+        "display_progressbar": False,
+        "return_aggregate": True,
+    }
+    config["evaluation_config"]["metrics"] = [
+        {"metric": "Avg-Sensitivity", "init_params": dict(metric_params)}
+    ]
     assert main(str(_write_config(config, tmp_path))) == 0
 
     experiment = _experiment_dir(results_rel)
     seeds = _logged_seeds(experiment / "experiment.log")
-    expected = pd.read_csv(experiment / "metrics.csv")
+    # round_trip: pandas' default parser can be off in the last digit, which a
+    # bit-for-bit comparison would report as a replay failure.
+    expected = pd.read_csv(experiment / "metrics.csv", float_precision="round_trip")
     assert len(expected) == 1, "this fixture configures exactly one metric row"
-    expected_score = float(expected.loc[0, "score"])
+    assert expected.loc[0, "status"] == "ok", expected.loc[0, "detail"]
+    run_dir = experiment / "GunPoint" / "FCN"
 
-    # Everything below uses only the package and the seeds read from the log.
+    # ── data: the split ──────────────────────────────────────────────────────
+    _seed_globals(seeds[("dataset", "GunPoint")])
     ds = UcrUeaDataset("GunPoint", cache_dir=cache_root / "datasets")
-    splits, encoder = ds.split(
-        train_split=0.8,
-        val_split=0.1,
-        encoder=LabelEncoder(),
-        rng=resolve_rng(seeds[("split", "GunPoint")]),
-    )
-    test_data, test_labels = splits[1][0], splits[1][1]
 
-    checkpoints = sorted((experiment / "GunPoint" / "FCN").glob("FCN_epoch_*.pt"))
-    assert checkpoints, "the run wrote no checkpoint to replay"
-    model = load_model(checkpoints[-1], FCN)
+    def split(seed):
+        return ds.split(
+            train_split=0.8,
+            val_split=0.1,
+            encoder=LabelEncoder(),
+            rng=resolve_rng(seed),
+        )
 
-    explanation = generate_explanation(
-        explainer=IntegratedGradientsExplainer(),
-        model=model,
-        data=test_data,
-        labels=test_labels,
-        targets="predicted",
-        encoder=encoder,
-        indices=None,
-        n_samples=3,
-        prng=resolve_rng(seeds[("samples", "GunPoint")]),
-        device="cpu",
-        save_path=tmp_path / "replayed",
+    splits, encoder = split(seeds[("split", "GunPoint")])
+    (train_x, train_y, _), (test_x, test_y, _), (val_x, val_y, _) = splits
+    # The run either loaded the split from the cache or drew and stored it there;
+    # the log names the folder either way.
+    used = re.search(
+        r"(?:Loading cached splits from|Saving splits to cache:) (.+)$",
+        (experiment / "experiment.log").read_text(),
+        re.MULTILINE,
     )
-    # Metrics score only the explained samples, so the arrays are subset to
-    # `explanation.indices` exactly as the runner does.
-    score = evaluate(
-        QuantusEvaluator(
-            q.Complexity,
-            normalise=True,
-            abs=True,
-            disable_warnings=True,
-            display_progressbar=False,
-            return_aggregate=True,
-        ),
-        model=model,
-        explanation=explanation,
-        data=test_data[explanation.indices],
-        labels=test_labels[explanation.indices],
-        device="cpu",
-        seed=seeds[("metric", "Complexity")],
-        call_params={"softmax": False},
-    )
-    score = float(np.asarray(score).ravel()[0])
+    assert used, "the log does not say which split the run used"
+    split_dir = Path(used.group(1))
+    if split_dir.name != "splits":
+        split_dir = split_dir / "splits"
+    for name, array in {
+        "train_x": train_x,
+        "train_y": train_y,
+        "test_x": test_x,
+        "test_y": test_y,
+        "val_x": val_x,
+        "val_y": val_y,
+    }.items():
+        cached = np.load(split_dir / f"{name}.npy", allow_pickle=False)
+        if name.endswith("_y"):
+            cached = encoder.transform(cached)
+        np.testing.assert_array_equal(array, cached, err_msg=f"data: {name}")
 
-    assert score == pytest.approx(expected_score, rel=1e-9, abs=1e-9), (
-        f"replaying the logged seeds gave {score}, the run recorded {expected_score}"
+    # ── model: weight init and batch shuffling ───────────────────────────────
+    _seed_globals(seeds[("model", "FCN")])
+    model = FCN(in_channels=1, num_classes=2).configure(
+        device="cpu", save_path=tmp_path / "model"
+    )
+    initial = {k: v.clone() for k, v in model.state_dict().items()}
+    model.train_model(
+        (train_x, train_y),
+        (val_x, val_y),
+        epochs=2,
+        batch_size=8,
+        loss_func=torch.nn.CrossEntropyLoss(),
+        optimizer=torch.optim.Adam,
+        learn_rate=0.001,
+        patience=2,
+        save_best=True,
+        prng=np.random.default_rng(seeds[("training_shuffle", "FCN")]),
+    )
+    checkpoints = sorted(run_dir.glob("FCN_epoch_*.pt"))
+    assert checkpoints, "the run wrote no checkpoint"
+    assert model.model_path.name == checkpoints[-1].name, "a different best epoch"
+    logged_model = load_model(checkpoints[-1], FCN)
+    replayed_model = load_model(model.model_path, FCN)
+    for key, value in logged_model.state_dict().items():
+        assert torch.equal(value, replayed_model.state_dict()[key]), f"model: {key}"
+
+    # ── samples and explainer: the subset and TSHAP's random baseline ────────
+    _seed_globals(seeds[("explainer", "TSHAP")])
+
+    def explain(explainer_seed, samples_seed):
+        return generate_explanation(
+            explainer=TSHAPExplainer(**tshap_params, seed=explainer_seed),
+            model=model,
+            data=test_x,
+            labels=test_y,
+            targets="predicted",
+            encoder=encoder,
+            indices=None,
+            n_samples=3,
+            prng=resolve_rng(samples_seed),
+            device="cpu",
+        )
+
+    explanation = explain(seeds[("explainer", "TSHAP")], seeds[("samples", "GunPoint")])
+    saved = run_dir / "explanations" / "explanations_TSHAP"
+    np.testing.assert_array_equal(
+        explanation.indices, np.load(saved / "indices.npy"), err_msg="samples"
+    )
+    np.testing.assert_array_equal(
+        explanation.exp_values, np.load(saved / "exp_values.npy"), err_msg="explainer"
     )
 
-    # And the samples seed is load-bearing: a different one picks a different
-    # subset, so the assertion above is not passing for free.
-    other = generate_explanation(
-        explainer=IntegratedGradientsExplainer(),
-        model=model,
-        data=test_data,
-        labels=test_labels,
-        targets="predicted",
-        encoder=encoder,
-        indices=None,
-        n_samples=3,
-        prng=resolve_rng(seeds[("samples", "GunPoint")] + 1),
-        device="cpu",
-        save_path=tmp_path / "other",
+    # ── metric: Avg-Sensitivity's noise and its re-explanations ──────────────
+    def score(metric_seed):
+        _seed_globals(metric_seed)
+        result = evaluate(
+            QuantusEvaluator(q.AvgSensitivity, **metric_params),
+            model=model,
+            explanation=explanation,
+            data=test_x[explanation.indices],
+            device="cpu",
+            seed=metric_seed,
+        )
+        return float(np.asarray(result).ravel()[0])
+
+    metric_seed = seeds[("metric", "Avg-Sensitivity")]
+    assert int(expected.loc[0, "seed"]) == metric_seed
+    replayed = score(metric_seed)
+    assert replayed == float(expected.loc[0, "score"]), "metric"
+
+    # ── every seed is load-bearing ───────────────────────────────────────────
+    other_split, _ = split(seeds[("split", "GunPoint")] + 1)
+    assert not np.array_equal(other_split[1][0], test_x), "split seed ignored"
+
+    torch.manual_seed(seeds[("model", "FCN")] + 1)
+    other_init = FCN(in_channels=1, num_classes=2).state_dict()
+    assert any(not torch.equal(v, other_init[k]) for k, v in initial.items()), (
+        "model seed ignored"
     )
-    assert list(other.indices) != list(explanation.indices), (
-        "a different samples seed selected the same subset, so this test would "
-        "pass even if the seed were ignored"
+
+    other_samples = explain(
+        seeds[("explainer", "TSHAP")], seeds[("samples", "GunPoint")] + 1
     )
+    assert list(other_samples.indices) != list(explanation.indices), (
+        "samples seed ignored"
+    )
+
+    other_explainer = explain(
+        seeds[("explainer", "TSHAP")] + 1, seeds[("samples", "GunPoint")]
+    )
+    assert not np.array_equal(other_explainer.exp_values, explanation.exp_values), (
+        "explainer seed ignored"
+    )
+
+    assert score(metric_seed + 1) != replayed, "metric seed ignored"
 
 
 # ── models.csv: test-set model performance ────────────────────────────────────

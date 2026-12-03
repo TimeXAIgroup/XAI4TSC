@@ -37,6 +37,17 @@ def test_a_baseline_name_on_a_quantus_metric_is_rejected(name):
 
 
 @pytest.mark.unit
+def test_a_native_metric_gets_its_perturb_func_name_mapped():
+    from quantus.functions.perturb_func import batch_gaussian_noise
+
+    conf = {
+        "metric": "Frequency Perturbation",
+        "init_params": {"perturb_func": "batch_gaussian_noise"},
+    }
+    assert build_evaluator(conf)._perturb_func.func is batch_gaussian_noise
+
+
+@pytest.mark.unit
 def test_build_evaluator_maps_a_quantus_name_to_its_class():
     import quantus
 

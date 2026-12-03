@@ -9,14 +9,15 @@ explanation makes the prediction drop quickly.
 Implemented as :class:`FrequencyEvaluator`, an
 :class:`~xai4tsc.evaluation.base.EvaluatorBase` subclass that reads the domain transform
 from the explanation. The shared perturbation-curve logic lives in
-:class:`PerturbationEvaluator`.
+:class:`PerturbationEvaluator`, which perturbs through a function following the
+contract of :mod:`xai4tsc.utils.perturbation`.
 """
 
 from __future__ import annotations
 
+import functools
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -24,6 +25,8 @@ import numpy as np
 import torch
 
 from ..models.base import predict_probs
+from ..utils.perturbation import Baseline, baseline_replacement
+from ..utils.utils import _accepts_named
 from ..xai._types import DataType, Domain
 from .base import EvaluatorBase
 
@@ -31,21 +34,8 @@ if TYPE_CHECKING:
     from torch import nn
 
     from ..utils.fourier_transforms import DomainTransform
+    from ..utils.perturbation import PerturbFunc
     from ..xai._types import Explanation
-
-
-def _zero_replacement(baseline: float) -> Callable:
-    """Return a perturb function that sets the selected flat indices to *baseline*."""
-
-    def fn(
-        flat: np.ndarray, indices: np.ndarray, per_sample_shape: tuple[int, ...]
-    ) -> np.ndarray:
-        out = flat.copy()
-        for b in range(out.shape[0]):
-            out[b, indices[b]] = baseline
-        return out
-
-    return fn
 
 
 def _perturbation_curve(
@@ -56,7 +46,7 @@ def _perturbation_curve(
     transform: DomainTransform,
     *,
     features_in_step: int,
-    perturb_func: Callable,
+    perturb_func: PerturbFunc,
     return_aoc: bool,
     collect_frames: bool = False,
     frame_sample: int = 0,
@@ -81,8 +71,10 @@ def _perturbation_curve(
         The domain transform (forward to coefficients, inverse back to time).
     features_in_step : int
         Number of coefficients perturbed per step.
-    perturb_func : callable
-        ``(flat_coeffs, indices, per_sample_shape) -> flat_coeffs``.
+    perturb_func : PerturbFunc
+        Called as ``perturb_func(arr=(B, F), indices=(B, k))`` on the flattened
+        coefficients, with its parameters already bound; ``shape`` (the
+        per-sample coefficient shape) is added when it names it.
     return_aoc : bool
         If ``True`` return per-sample AOC (``1 - AUC / n_steps``); else the raw
         per-sample perturbation curves.
@@ -120,7 +112,7 @@ def _perturbation_curve(
     a_indices = np.argsort(-a_flat, axis=1)
 
     n_steps = math.ceil(n_features / features_in_step)
-    per_sample_shape = coeff_shape[1:]
+    shape = {"shape": coeff_shape[1:]} if _accepts_named(perturb_func, "shape") else {}
     perturbed = coeffs.reshape(n_samples, -1).copy()
 
     preds = []
@@ -129,7 +121,7 @@ def _perturbation_curve(
     for step in range(n_steps + 1):
         if step > 0:
             ix = a_indices[:, (step - 1) * features_in_step : step * features_in_step]
-            perturbed = perturb_func(perturbed, ix, per_sample_shape)
+            perturbed = perturb_func(arr=perturbed, indices=ix, **shape)
         recon = transform.inverse(torch.as_tensor(perturbed.reshape(coeff_shape)))
         if torch.is_complex(recon):
             recon = recon.real
@@ -163,10 +155,9 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
     Shared base for domain perturbation-curve metrics (frequency / time-frequency).
 
     Subclasses declare :attr:`required_domains`, a default ``features_in_step``
-    (:attr:`_default_features_in_step`), and supply a :meth:`_perturb_func` and a
-    :meth:`_animation_cls`. :meth:`evaluate` and :meth:`animate` take the same
-    inputs and read the domain ``transform`` from the explanation unless the
-    constructor sets one.
+    (:attr:`_default_features_in_step`), and supply an :meth:`_animation_cls`.
+    :meth:`evaluate` and :meth:`animate` take the same inputs and read the domain
+    ``transform`` from the explanation unless the constructor sets one.
 
     Parameters
     ----------
@@ -176,10 +167,18 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
     features_in_step : int, optional
         Number of coefficients perturbed per step; falls back to
         :attr:`_default_features_in_step` when ``None``.
-    perturb_baseline : float
-        Value the perturbed coefficients are set to (``0.0`` removes them).
+    perturb_baseline : Baseline or float
+        Baseline passed to *perturb_func*, as in a Quantus metric. With the default
+        function a number is the value the coefficients are set to (``0.0``
+        removes them); a name raises, because the coefficients are complex.
     return_aoc_per_sample : bool
         Return per-sample AOC instead of the raw perturbation curves.
+    perturb_func : PerturbFunc, optional
+        Perturbation function following the contract of
+        :mod:`xai4tsc.utils.perturbation`, called on the flattened coefficients.
+        ``None`` uses :func:`~xai4tsc.utils.perturbation.baseline_replacement`.
+    perturb_func_kwargs : dict, optional
+        Further keyword arguments for *perturb_func*.
     """
 
     data_applicability: ClassVar[set[DataType]] = {DataType.TIME_SERIES}
@@ -190,8 +189,10 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
         self,
         transform: DomainTransform | None = None,
         features_in_step: int | None = None,
-        perturb_baseline: float = 0.0,
+        perturb_baseline: Baseline | float = 0.0,
         return_aoc_per_sample: bool = False,
+        perturb_func: PerturbFunc | None = None,
+        perturb_func_kwargs: dict | None = None,
     ) -> None:
         self.transform = transform
         self.features_in_step = (
@@ -201,10 +202,10 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
         )
         self.perturb_baseline = perturb_baseline
         self.return_aoc_per_sample = return_aoc_per_sample
-
-    @abstractmethod
-    def _perturb_func(self) -> Callable:
-        """Return the coefficient perturbation function for this metric."""
+        kwargs = {**(perturb_func_kwargs or {}), "perturb_baseline": perturb_baseline}
+        self._perturb_func = functools.partial(
+            perturb_func or baseline_replacement, **kwargs
+        )
 
     @abstractmethod
     def _animation_cls(self) -> type:
@@ -258,7 +259,7 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
             a_batch,
             transform,
             features_in_step=self.features_in_step,
-            perturb_func=self._perturb_func(),
+            perturb_func=self._perturb_func,
             return_aoc=self.return_aoc_per_sample,
             batch_size=batch_size,
         )
@@ -348,7 +349,7 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
             a_batch,
             transform,
             features_in_step=self.features_in_step,
-            perturb_func=self._perturb_func(),
+            perturb_func=self._perturb_func,
             return_aoc=False,
             collect_frames=True,
             frame_sample=sample,
@@ -368,9 +369,6 @@ class FrequencyEvaluator(PerturbationEvaluator):
 
     required_domains: ClassVar[set[Domain]] = {Domain.FREQUENCY}
     _default_features_in_step: ClassVar[int] = 1
-
-    def _perturb_func(self) -> Callable:
-        return _zero_replacement(self.perturb_baseline)
 
     def _animation_cls(self) -> type:
         from ..utils.animation import FrequencyPerturbationAnimation

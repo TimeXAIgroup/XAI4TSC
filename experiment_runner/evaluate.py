@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from xai4tsc.utils.utils import dict_to_args
 
-from .lookups import METRICS, QUANTUS_METRICS, build_perturb_func
+from .lookups import METRICS, build_perturb_func
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -47,13 +47,12 @@ def build_evaluator(metric_conf: dict) -> EvaluatorBase:
     Raises
     ------
     ValueError
-        If a Quantus metric's ``perturb_func`` names no Quantus perturbation
-        function.
+        If a metric's ``perturb_func`` names no Quantus perturbation function.
     """
     name = metric_conf["metric"]
     class_params = dict(metric_conf.get("init_params") or {})
     perturb = class_params.get("perturb_func")
-    if name in QUANTUS_METRICS and isinstance(perturb, str):
+    if isinstance(perturb, str):
         try:
             class_params["perturb_func"] = build_perturb_func(perturb)
         except ValueError as exc:

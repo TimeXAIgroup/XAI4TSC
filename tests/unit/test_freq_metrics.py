@@ -2,7 +2,7 @@
 Unit tests for the Phase 3 frequency / time-frequency evaluation metrics.
 
 Covers the RFFTransform (Step 0), the EvaluatorBase.real_attribution invariant,
-the FrequencyEvaluator / TimeFrequencyEvaluator(+Gaussian) metrics on both
+the FrequencyEvaluator / TimeFrequencyEvaluator metrics on both
 real (FreqRISE) and complex (explanation-space wrapper) relevance, their
 required_domains declarations, and the config-level domain-compatibility check.
 """
@@ -25,7 +25,6 @@ from xai4tsc.evaluation.timefrequency_auc import (
 )
 from xai4tsc.evaluation.timefrequency_perturbation import (
     TimeFrequencyEvaluator,
-    TimeFrequencyEvaluatorGaussian,
 )
 from xai4tsc.utils import RFFTransform, STFTransform
 from xai4tsc.xai import Domain
@@ -121,13 +120,8 @@ def test_real_attribution_passes_real_through_and_none():
 def test_freq_metrics_registered_and_required_domains():
     assert METRICS["Frequency Perturbation"] is FrequencyEvaluator
     assert METRICS["Time-Frequency Perturbation"] is TimeFrequencyEvaluator
-    assert (
-        METRICS["Time-Frequency Perturbation Gaussian"]
-        is TimeFrequencyEvaluatorGaussian
-    )
     assert FrequencyEvaluator.required_domains == {Domain.FREQUENCY}
     assert TimeFrequencyEvaluator.required_domains == {Domain.TIME_FREQUENCY}
-    assert TimeFrequencyEvaluatorGaussian.required_domains == {Domain.TIME_FREQUENCY}
 
 
 # ── FrequencyPerturbation (real + complex relevance via evaluate) ─────────────
@@ -260,10 +254,7 @@ def test_frequency_perturbation_batches_its_forward_passes(monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "metric", [TimeFrequencyEvaluator, TimeFrequencyEvaluatorGaussian]
-)
-def test_timefrequency_perturbation(metric):
+def test_timefrequency_perturbation():
     data = np.random.default_rng(4).standard_normal((2, 1, 64)).astype(np.float32)
     labels = np.array([0, 1], dtype=np.int64)
     model = _TinyNet(1, 64, 2).eval()
@@ -276,7 +267,7 @@ def test_timefrequency_perturbation(metric):
     )
     res = np.asarray(
         evaluate(
-            metric(features_in_step=5),
+            TimeFrequencyEvaluator(features_in_step=5),
             model=model,
             explanation=exp,
             data=data,
@@ -285,6 +276,82 @@ def test_timefrequency_perturbation(metric):
     )
     assert res.shape[0] == 2
     assert np.isfinite(res).all()
+
+
+# ── pluggable perturbation ────────────────────────────────────────────────────
+
+
+def _old_zero_replacement(arr, indices, perturb_baseline):
+    """Replace row by row, as the native evaluators did before the contract."""
+    out = arr.copy()
+    for b in range(out.shape[0]):
+        out[b, indices[b]] = perturb_baseline
+    return out
+
+
+def _coefficient_case(metric_cls):
+    data = np.random.default_rng(5).standard_normal((3, 1, 64)).astype(np.float32)
+    transform = RFFTransform() if metric_cls is FrequencyEvaluator else _stft()
+    a = np.random.default_rng(6).standard_normal(
+        tuple(transform.forward(torch.as_tensor(data)).shape)
+    )
+    exp = Explanation(
+        explainer=None,
+        explanation_type="feature_attribution",
+        exp_values=a.astype(np.float32),
+        data=data,
+        labels=None,
+        indices=np.arange(3),
+        encoder=None,
+        meta={},
+        transform=transform,
+    )
+    return _TinyNet(1, 64, 2).eval(), exp, data, np.array([0, 1, 0])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("metric_cls", [FrequencyEvaluator, TimeFrequencyEvaluator])
+@pytest.mark.parametrize("baseline", [0.0, 0.5])
+def test_default_perturbation_scores_as_before(metric_cls, baseline):
+    model, exp, data, labels = _coefficient_case(metric_cls)
+    default = metric_cls(perturb_baseline=baseline, return_aoc_per_sample=True)
+    old = metric_cls(
+        perturb_baseline=baseline,
+        return_aoc_per_sample=True,
+        perturb_func=_old_zero_replacement,
+    )
+    assert default.evaluate(model, exp, data, labels) == old.evaluate(
+        model, exp, data, labels
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("metric_cls", [FrequencyEvaluator, TimeFrequencyEvaluator])
+def test_a_custom_perturb_func_is_used_with_its_kwargs_and_shape(metric_cls):
+    model, exp, data, labels = _coefficient_case(metric_cls)
+    calls = []
+
+    def custom(arr, indices, perturb_baseline, scale, shape):
+        calls.append((perturb_baseline, scale, shape))
+        out = arr.copy()
+        out[np.arange(len(arr))[:, None], indices] *= scale
+        return out
+
+    metric = metric_cls(
+        perturb_func=custom, perturb_func_kwargs={"scale": 0.0}, perturb_baseline=7
+    )
+    metric.evaluate(model, exp, data, labels)
+    coeff_shape = tuple(exp.transform.forward(torch.as_tensor(data)).shape[1:])
+    assert calls
+    assert set(calls) == {(7, 0.0, coeff_shape)}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("metric_cls", [FrequencyEvaluator, TimeFrequencyEvaluator])
+def test_a_baseline_name_raises_on_complex_coefficients(metric_cls):
+    model, exp, data, labels = _coefficient_case(metric_cls)
+    with pytest.raises(ValueError, match="complex"):
+        metric_cls(perturb_baseline="mean").evaluate(model, exp, data, labels)
 
 
 # ── TimeFrequencyAUC (ground-truth localization) ──────────────────────────────

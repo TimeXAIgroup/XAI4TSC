@@ -5,6 +5,7 @@ from functools import partial
 import numpy as np
 import pytest
 import quantus as q
+from quantus.functions.perturb_func import batch_baseline_replacement_by_indices
 from sklearn.preprocessing import LabelEncoder
 
 from xai4tsc.evaluation import METRICS, EvaluatorBase
@@ -13,6 +14,8 @@ from xai4tsc.evaluation.base import (
     _apply_fraction_params,
     _fraction_params_T,
 )
+from xai4tsc.utils.perturbation import baseline_replacement
+from xai4tsc.xai._types import Explanation
 
 # A real (class_name, param) pair from the live registry so these tests track
 # the actual fraction-param configuration rather than a hard-coded guess.
@@ -123,3 +126,55 @@ def test_metrics_entries_yield_evaluatorbase():
     assert isinstance(auc(disable_warnings=True), QuantusEvaluator)
     native = METRICS["Frequency Perturbation"]
     assert isinstance(native, type) and issubclass(native, EvaluatorBase)
+
+
+# ── perturb_func binding ──────────────────────────────────────────────────────
+
+
+class _BoundPerturbFunc(q.PixelFlipping):
+    """Pixel-Flipping that returns its bound perturbation function, not a score."""
+
+    def __call__(self, **kwargs):
+        return self.perturb_func
+
+
+def _bound_perturb_func(seed=None, **params):
+    data = np.zeros((2, 3, 10), dtype=np.float32)
+    exp = Explanation(
+        explainer=None,
+        explanation_type="feature_attribution",
+        exp_values=np.ones_like(data),
+        data=data,
+        labels=None,
+        indices=np.arange(2),
+        encoder=None,
+        meta={},
+    )
+    evaluator = QuantusEvaluator(_BoundPerturbFunc, disable_warnings=True, **params)
+    return evaluator.evaluate(None, exp, data, np.zeros(2, int), seed=seed)
+
+
+@pytest.mark.unit
+def test_quantus_default_perturb_func_gets_nothing_bound():
+    bound = _bound_perturb_func(seed=3)
+    assert bound.func is batch_baseline_replacement_by_indices
+    assert set(bound.keywords) == {"perturb_baseline"}
+
+
+@pytest.mark.unit
+def test_opt_in_baseline_replacement_gets_shape_and_a_seeded_rng():
+    bound = _bound_perturb_func(seed=3, perturb_func=baseline_replacement)
+    assert bound.func is baseline_replacement
+    assert bound.keywords["shape"] == (3, 10)
+    assert bound.keywords["rng"].random() == np.random.default_rng(3).random()
+
+
+@pytest.mark.unit
+def test_perturb_func_kwargs_given_by_the_user_win():
+    bound = _bound_perturb_func(
+        seed=3,
+        perturb_func=baseline_replacement,
+        perturb_func_kwargs={"shape": (30,), "per_channel": False},
+    )
+    assert bound.keywords["shape"] == (30,)
+    assert bound.keywords["per_channel"] is False

@@ -13,10 +13,7 @@ from .base import EvaluatorBase, QuantusEvaluator
 from .frequency_evaluate import FrequencyEvaluator
 from .quantus_groups import BLOCKED_BY_BACKEND, quantus_requires_native_domain
 from .timefrequency_auc import TimeFrequencyAUCEvaluator
-from .timefrequency_perturbation import (
-    TimeFrequencyEvaluator,
-    TimeFrequencyEvaluatorGaussian,
-)
+from .timefrequency_perturbation import TimeFrequencyEvaluator
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -386,7 +383,6 @@ METRICS: dict[str, type | Callable] = {
     # Frequency / time-frequency perturbation metrics (xai4tsc).
     "Frequency Perturbation": FrequencyEvaluator,
     "Time-Frequency Perturbation": TimeFrequencyEvaluator,
-    "Time-Frequency Perturbation Gaussian": TimeFrequencyEvaluatorGaussian,
     # Ground-truth localization metric (needs per-sample GT metadata).
     "Time-Frequency AUC": TimeFrequencyAUCEvaluator,
     # Quantus-library metrics, adapted by the single QuantusEvaluator.

@@ -656,12 +656,6 @@ evaluation_config:
                             #   features_in_step: 5
                             #   perturb_baseline: 0.0
                             #   return_aoc_per_sample: false
-    - metric: Time-Frequency Perturbation Gaussian  # softer, Gaussian-smeared TF perturbation
-                            # init_params:
-                            #   features_in_step: 5
-                            #   perturb_baseline: 0.0
-                            #   return_aoc_per_sample: false
-                            #   sigma: [5.0, 1.0]        Gaussian kernel std (frequency, time)
     - metric: Time-Frequency AUC
                             # init_params:
                             #   return_aggregate: true   true = mean AUC over valid samples; false = per-sample list

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 import quantus as q
 
+from .._random import resolve_rng
 from ..models.base import predict_probs
 from ..utils.utils import _accepts_named, dict_to_args
 from ..xai._types import DataType, Domain
@@ -275,7 +276,11 @@ class QuantusEvaluator(EvaluatorBase):
             Float values between 0.0 and 1.0 for params listed in
             ``_fraction_params_T`` are treated as fractions of series
             length T and converted to integers at evaluation time.
-            A ``perturb_func`` is a callable, as Quantus expects.
+            A ``perturb_func`` is a callable, as Quantus expects; without one the
+            metric keeps Quantus' own default function. One that names ``shape``
+            or ``rng``, such as
+            :func:`~xai4tsc.utils.perturbation.baseline_replacement`, gets them
+            bound into ``perturb_func_kwargs`` (see :meth:`evaluate`).
 
         Raises
         ------
@@ -336,6 +341,11 @@ class QuantusEvaluator(EvaluatorBase):
             family's weight randomisation, Random Logit's class draw). Offered
             only to the metrics that declare a ``seed``, since the others raise on
             an argument they do not name. A seed in ``metric_class_params`` wins.
+            It also seeds the ``rng`` bound into a configured ``perturb_func`` that
+            names one; ``None`` then draws from OS entropy, as
+            :func:`~xai4tsc.resolve_rng` does. With ``shape`` (the per-sample shape
+            of the scored inputs) it goes into ``perturb_func_kwargs`` under the
+            user's own entries, so a value given there wins.
             Named explicitly rather than left to ``**call_params`` so it reaches
             the metric's constructor instead of its ``__call__``.
         **call_params
@@ -381,6 +391,24 @@ class QuantusEvaluator(EvaluatorBase):
             **auto_params,
             **user_params,
         }
+
+        # A configured function that names shape / rng gets them; Quantus' own
+        # default is never touched, since perturb_func is then unset.
+        x_batch = self._domain_inputs(explanation, data)
+        perturb_func = merged.get("perturb_func")
+        if perturb_func is not None and _accepts_named(
+            quantus_class.__init__, "perturb_func_kwargs"
+        ):
+            bound: dict[str, object] = {}
+            if _accepts_named(perturb_func, "shape"):
+                bound["shape"] = x_batch.shape[1:]
+            if _accepts_named(perturb_func, "rng"):
+                bound["rng"] = resolve_rng(seed)
+            if bound:
+                merged["perturb_func_kwargs"] = {
+                    **bound,
+                    **(merged.get("perturb_func_kwargs") or {}),
+                }
 
         # 3. Metrics that re-explain need a callable, and one needs the class count.
         extra_call: dict[str, object] = {}
@@ -432,7 +460,6 @@ class QuantusEvaluator(EvaluatorBase):
         # Metric backends operate on real attributions; reduce complex (freq/TF)
         # explanations to magnitude, leaving real ones untouched.
         a_batch = self.real_attribution(explanation.exp_values)
-        x_batch = self._domain_inputs(explanation, data)
         y_batch = np.asarray(labels)
 
         if keep is not None:

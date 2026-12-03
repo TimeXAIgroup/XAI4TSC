@@ -164,7 +164,6 @@ Registry key                               Class                                
 =========================================  =======================================================================================  ============
 ``Frequency Perturbation``                 :class:`~xai4tsc.evaluation.frequency_evaluate.FrequencyEvaluator`                       time series
 ``Time-Frequency Perturbation``            :class:`~xai4tsc.evaluation.timefrequency_perturbation.TimeFrequencyEvaluator`           time series
-``Time-Frequency Perturbation Gaussian``   :class:`~xai4tsc.evaluation.timefrequency_perturbation.TimeFrequencyEvaluatorGaussian`   time series
 ``Time-Frequency AUC``                     :class:`~xai4tsc.evaluation.timefrequency_auc.TimeFrequencyAUCEvaluator`                 time series
 =========================================  =======================================================================================  ============
 

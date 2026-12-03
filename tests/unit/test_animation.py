@@ -5,6 +5,8 @@ Covers opt-in frame collection in _perturbation_curve, the animation classes'
 GIF output, and the metric-level animate() methods for both domains.
 """
 
+import functools
+
 import matplotlib
 import numpy as np
 import pytest
@@ -12,12 +14,13 @@ import torch
 from torch import nn
 
 from xai4tsc.evaluation.evaluate import METRICS
-from xai4tsc.evaluation.frequency_evaluate import _perturbation_curve, _zero_replacement
+from xai4tsc.evaluation.frequency_evaluate import _perturbation_curve
 from xai4tsc.utils import RFFTransform, STFTransform
 from xai4tsc.utils.animation import (
     FrequencyPerturbationAnimation,
     TimeFrequencyPerturbationAnimation,
 )
+from xai4tsc.utils.perturbation import baseline_replacement
 from xai4tsc.xai import Explanation
 
 
@@ -57,7 +60,7 @@ def test_perturbation_curve_collect_frames():
         a,
         transform,
         features_in_step=3,
-        perturb_func=_zero_replacement(0.0),
+        perturb_func=functools.partial(baseline_replacement, perturb_baseline=0.0),
         return_aoc=False,
         collect_frames=True,
         frame_sample=1,
@@ -139,7 +142,7 @@ def test_timefrequency_metric_animate(tmp_path):
     labels = np.array([0, 1], dtype=np.int64)
     model = _TinyNet(1, 64, 2).eval()
     transform = STFTransform(n_fft=16, win_length=16, hop_length=4)
-    metric = METRICS["Time-Frequency Perturbation Gaussian"](
+    metric = METRICS["Time-Frequency Perturbation"](
         transform=transform, features_in_step=8
     )
     a = np.abs(transform.forward(torch.as_tensor(data)).numpy())

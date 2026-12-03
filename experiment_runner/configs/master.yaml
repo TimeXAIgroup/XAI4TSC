@@ -389,7 +389,8 @@ explanation_config:
                             #   roi: false                 true = TSHAP-ROI region attribution
                             #     (Algorithm 2; sharper, higher precision)
                             #   seed: 0xDEADBEEF           seed for a stochastic baseline; a local
-                            #     generator is rebuilt per call, so repeated explanations agree
+                            #     generator is rebuilt per sample, so a sample's background does
+                            #     not depend on its position in a call
                             #   batch_size: null           series per forward pass over the masked
                             #     variants (~2 T / stride per sample); null = one pass
     - explainer: SIGN       # wrapper: extends a gradient method with the SIGN rule
@@ -420,12 +421,11 @@ explanation_config:
                             #     (n_freq, and n_time for stft)
                             #   probability_of_keep: 0.5   Bernoulli keep probability, = E[M]
                             #     in the relevance normalisation
-                            #   seed: 0xDEADBEEF           seed for the mask draw, rebuilt per call
-                            #     from a local generator; the global torch stream is never touched.
-                            #     Masks align by a sample's position within one call, so a metric
-                            #     that re-explains in chunks (Quantus batches at 64) matches the
-                            #     attribution it scores only while the explained samples fit one
-                            #     chunk. Vary the seed or raise num_batches to see estimator spread
+                            #   seed: 0xDEADBEEF           seed for the mask draw, rebuilt per sample
+                            #     from a local generator, so every sample gets the same mask set at
+                            #     any position (as in RISE); the global torch stream is never
+                            #     touched. Shared masks correlate the estimation error across
+                            #     samples: vary the seed or raise num_batches to see its spread
     - explainer: Frequency  # explanation-space wrapper: lifts a base method's relevance into
                             #   the frequency domain (Rezaei & Liu 2024)
       init_params:
@@ -451,10 +451,9 @@ explanation_config:
           name: fft
           params: {}
                             # init_params (defaults from RandomFrequencyExplainer):
-                            #   seed: 0xDEADBEEF           seed for the relevance draw, rebuilt per
-                            #     call, so the same seed always gives the same map. The draw reads
-                            #     only the shape of the data, never its values, so vary the seed to
-                            #     get a different baseline
+                            #   seed: 0xDEADBEEF           seed for the relevance draw, combined with
+                            #     a hash of each sample's data: the same input gets the same map
+                            #     at any position, a perturbed input a new one
     - explainer: Random_TimeFrequency # uniform-random baseline in the time-frequency domain
       init_params:
         transform:          # REQUIRED time-frequency transform
@@ -464,10 +463,9 @@ explanation_config:
             win_length: 64
             hop_length: 32
                             # init_params (defaults from RandomTimeFreqExplainer):
-                            #   seed: 0xDEADBEEF           seed for the relevance draw, rebuilt per
-                            #     call, so the same seed always gives the same map. The draw reads
-                            #     only the shape of the data, never its values, so vary the seed to
-                            #     get a different baseline
+                            #   seed: 0xDEADBEEF           seed for the relevance draw, combined with
+                            #     a hash of each sample's data: the same input gets the same map
+                            #     at any position, a perturbed input a new one
 
 evaluation_config:
   default_settings:

@@ -347,9 +347,11 @@ def test_all_explainers_produce_valid_attributions(
     """Every built-in explainer returns shape-matched, finite attributions."""
     splits, encoder = split_dataset
     test_data, test_labels = splits[1][0], splits[1][1]
+    # TSHAP's default centroid baseline is the mean of background data.
+    params = {"background_data": splits[0][0]} if method == "tshap" else {}
 
     exp = generate_explanation(
-        explainer=EXPLAINERS[method](),
+        explainer=EXPLAINERS[method](**params),
         model=trained_model,
         data=test_data,
         labels=test_labels,

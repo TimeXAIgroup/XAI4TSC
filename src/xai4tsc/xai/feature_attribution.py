@@ -270,11 +270,11 @@ class TSHAPExplainer(PerturbationExplainer):
         raises.
     seed : int or None
         Seed for a stochastic baseline, :data:`~xai4tsc.DEFAULT_SEED` by
-        default. A local generator is built from it on every :meth:`explain`
-        call, so an attribution is a pure function of
-        ``(model, data, params, seed)``. ``None`` draws from OS entropy and is
-        not reproducible. Unused by a baseline that draws nothing, such as the
-        default ``"centroid"``.
+        default. A local generator is built from it for every sample, so an
+        attribution is a pure function of ``(model, sample, params, seed)``,
+        whatever the sample's position in the call. ``None`` draws from OS
+        entropy and is not reproducible. Unused by a baseline that draws
+        nothing, such as the default ``"centroid"``.
     batch_size : int, optional
         Series per forward pass when scoring the masked variants of a sample,
         about twice the number of evaluated window starts (``T / stride``). On a
@@ -367,12 +367,11 @@ class TSHAPExplainer(PerturbationExplainer):
             )
         w_l = self._window_len(n_timesteps)
 
-        # Rebuilt per call so repeated explanations of one input agree; a
-        # generator held on the instance would advance between calls.
-        prng = resolve_rng(self.seed)
-
         out = np.zeros_like(data, dtype=np.float32)
         for i in range(n_samples):
+            # Rebuilt per sample, so a sample's background draws do not depend on
+            # its position in the call, nor on earlier calls.
+            prng = resolve_rng(self.seed)
             out[i] = self._explain_sample(model, data[i], int(targets[i]), w_l, prng)
         return out
 

@@ -4,16 +4,21 @@ Random-baseline explainers in the frequency and time-frequency domains.
 Sanity baselines for evaluation: they ignore the model and return uniform-random
 relevance shaped like the transformed input. A faithful explainer should beat
 these on perturbation metrics.
+
+Each sample is seeded from its own data, so its map does not depend on its
+position in a call, and a perturbed input gets a new map; a baseline that ignores
+the model therefore cannot score perfect stability on a re-explaining metric.
 """
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import torch
 
-from .._random import DEFAULT_SEED, resolve_rng
+from .._random import DEFAULT_SEED, derive_seed
 from ..utils.fourier_transforms import (
     DomainTransform,
     FourierTransform,
@@ -24,6 +29,41 @@ from .base import PerturbationExplainer
 
 if TYPE_CHECKING:
     from ._types import Explanation
+
+
+def _uniform_per_sample(
+    data: object, sample_shape: tuple[int, ...], seed: int | None
+) -> np.ndarray:
+    """
+    Draw one uniform map per sample, seeded from the sample's data.
+
+    Parameters
+    ----------
+    data : array-like
+        Inputs ``(n, C, T)``.
+    sample_shape : tuple of int
+        Shape of one sample's map.
+    seed : int or None
+        Parent seed. ``None`` draws every map from OS entropy.
+
+    Returns
+    -------
+    np.ndarray
+        ``(n, *sample_shape)`` float32 maps.
+    """
+    data = np.asarray(data)
+    if seed is None:
+        rng = np.random.default_rng()
+        return rng.uniform(size=(len(data), *sample_shape)).astype(np.float32)
+    maps = []
+    for x in data:
+        # Hash the bytes rather than pass the array to derive_seed, whose str()
+        # shortens long arrays; float32 so a float64 re-explanation agrees.
+        x32 = np.ascontiguousarray(x, dtype=np.float32)
+        digest = hashlib.blake2b(x32.tobytes(), digest_size=16).hexdigest()
+        rng = np.random.default_rng(derive_seed(seed, x32.shape, digest))
+        maps.append(rng.uniform(size=sample_shape))
+    return np.stack(maps).astype(np.float32)
 
 
 class RandomFrequencyExplainer(PerturbationExplainer):
@@ -37,9 +77,10 @@ class RandomFrequencyExplainer(PerturbationExplainer):
         :class:`~xai4tsc.utils.fourier_transforms.FourierTransform`.
     seed : int or None
         Seed for the relevance draw, :data:`~xai4tsc.DEFAULT_SEED` by default.
-        A local generator is built from it on every :meth:`explain` call, so
-        repeated explanations of one input agree. ``None`` draws from OS
-        entropy and is not reproducible.
+        Each sample's generator is seeded from it and a hash of the sample's
+        data, so the same input gets the same map at any position in any call,
+        and a different input a new one. ``None`` draws from OS entropy and is
+        not reproducible.
     """
 
     data_applicability: ClassVar[set[DataType]] = {DataType.TIME_SERIES}
@@ -67,8 +108,7 @@ class RandomFrequencyExplainer(PerturbationExplainer):
         frequencies = self.transform.forward(
             torch.as_tensor(exp.data, dtype=torch.float32)
         )
-        prng = resolve_rng(self.seed)
-        return prng.uniform(size=tuple(frequencies.shape)).astype(np.float32)
+        return _uniform_per_sample(exp.data, tuple(frequencies.shape[1:]), self.seed)
 
 
 class RandomTimeFreqExplainer(PerturbationExplainer):
@@ -83,9 +123,10 @@ class RandomTimeFreqExplainer(PerturbationExplainer):
         is no sensible default window configuration.
     seed : int or None
         Seed for the relevance draw, :data:`~xai4tsc.DEFAULT_SEED` by default.
-        A local generator is built from it on every :meth:`explain` call, so
-        repeated explanations of one input agree. ``None`` draws from OS
-        entropy and is not reproducible.
+        Each sample's generator is seeded from it and a hash of the sample's
+        data, so the same input gets the same map at any position in any call,
+        and a different input a new one. ``None`` draws from OS entropy and is
+        not reproducible.
     """
 
     data_applicability: ClassVar[set[DataType]] = {DataType.TIME_SERIES}
@@ -118,5 +159,4 @@ class RandomTimeFreqExplainer(PerturbationExplainer):
         spectrograms = self.transform.forward(
             torch.as_tensor(exp.data, dtype=torch.float32)
         )
-        prng = resolve_rng(self.seed)
-        return prng.uniform(size=tuple(spectrograms.shape)).astype(np.float32)
+        return _uniform_per_sample(exp.data, tuple(spectrograms.shape[1:]), self.seed)

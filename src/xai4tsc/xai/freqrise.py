@@ -95,15 +95,12 @@ class FreqRISEExplainer(PerturbationExplainer):
         relevance normalisation (default 0.5, as in the paper).
     seed : int or None
         Seed for the mask draw, :data:`~xai4tsc.DEFAULT_SEED` by default. A
-        local generator is built from it on every :meth:`explain` call, so an
-        attribution is a pure function of ``(model, data, params, seed)`` and
-        the process-global ``torch`` stream is never touched. ``None`` draws
-        from the ambient global stream instead, which is not reproducible.
-
-        Masks are aligned by a sample's position within one call. A metric that
-        re-explains in chunks (Quantus batches at 64) therefore aligns with the
-        attribution it scores only while the explained samples fit in one
-        chunk; beyond that, later chunks restart the mask sequence.
+        local generator is built from it for every sample, so every sample gets
+        the same mask set (as RISE draws its masks once), an attribution does
+        not depend on the sample's position in a call, and the process-global
+        ``torch`` stream is never touched. Changing ``masks_per_batch`` or
+        ``num_batches`` changes the mask set. ``None`` draws from the ambient
+        global stream instead, which is not reproducible.
     """
 
     data_applicability: ClassVar[set[DataType]] = {DataType.TIME_SERIES}
@@ -154,12 +151,6 @@ class FreqRISEExplainer(PerturbationExplainer):
         **kwargs: object,
     ) -> np.ndarray:
         """Compute FreqRISE relevance for the samples in *exp*."""
-        # A local RNG generator to ensure same results.
-        generator = (
-            torch.Generator().manual_seed(int(self.seed))
-            if self.seed is not None
-            else None
-        )
         data = torch.as_tensor(exp.data, dtype=torch.float32)
         timesteps = data.shape[-1]
         if isinstance(self.transform, RFFTransform):
@@ -177,6 +168,12 @@ class FreqRISEExplainer(PerturbationExplainer):
         relevances = []
         for idx, (sample, target) in enumerate(zip(data, targets, strict=True)):
             logger.info("FreqRISE: explaining sample %d / %d", idx + 1, len(data))
+            # Reseeded per sample: the same masks for every sample, at any position.
+            generator = (
+                torch.Generator().manual_seed(int(self.seed))
+                if self.seed is not None
+                else None
+            )
             with torch.no_grad():
                 relevance = self._relevance(
                     model,

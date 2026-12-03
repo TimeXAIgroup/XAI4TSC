@@ -403,8 +403,13 @@ def test_freqrise_unseeded_follows_the_ambient_global_stream():
         (RandomTimeFreqExplainer, {"transform": _stft_cfg()}),
     ],
 )
-def test_random_baselines_are_pure_and_input_independent(cls, kwargs):
-    """These read only the shape of the data, so a stability metric scores them 0."""
+def test_random_baselines_are_seeded_by_the_input(cls, kwargs):
+    """
+    The same input gets the same map, a perturbed input a new one.
+
+    A map shared by perturbed inputs would score a model-blind baseline perfectly
+    stable on a re-explaining metric.
+    """
     model = _TinyNet(1, 32, 2)
     rng = np.random.default_rng(3)
     data = rng.standard_normal((2, 1, 32)).astype(np.float32)
@@ -415,9 +420,12 @@ def test_random_baselines_are_pure_and_input_independent(cls, kwargs):
     assert np.array_equal(
         first, explainer.explain(model, _make_exp(data), "cpu", [0, 1])
     )
-    assert np.array_equal(
-        first, explainer.explain(model, _make_exp(perturbed), "cpu", [0, 1])
-    )
+    # Quantus re-explains in float64; the map must not depend on the dtype.
+    as_float64 = _make_exp(data.astype(np.float64))
+    assert np.array_equal(first, explainer.explain(model, as_float64, "cpu", [0, 1]))
+    moved = explainer.explain(model, _make_exp(perturbed), "cpu", [0, 1])
+    assert not np.array_equal(first[0], moved[0])
+    assert not np.array_equal(first[0], first[1])
     assert not np.array_equal(
         first, cls(**kwargs, seed=123).explain(model, _make_exp(data), "cpu", [0, 1])
     )

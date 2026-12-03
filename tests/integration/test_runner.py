@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 import torch
 import yaml
+from experiment_runner.evaluate import build_evaluator
 from experiment_runner.lookups import METRICS
 from experiment_runner.main import main
 from sklearn.preprocessing import LabelEncoder
@@ -548,9 +549,19 @@ def test_a_metric_that_cannot_be_built_is_an_error_row(
     cache_root = Path(os.environ.get("XAI4TSC_TEST_CACHE", "./tests/cache"))
     results_rel = "tests/_runner_status_build_error"
 
+    # Every config value the runner can see is checked before the run, so the
+    # build failure is injected: one that only shows when the metric is built.
+    import experiment_runner.main as runner_main
+
+    def build(metric_conf):
+        if metric_conf["metric"] == "Pixel-Flipping":
+            raise ValueError("cannot be built")
+        return build_evaluator(metric_conf)
+
+    monkeypatch.setattr(runner_main, "build_evaluator", build)
     config = _resolve_config(cache_root, results_rel)
     config["evaluation_config"]["metrics"] = [
-        {"metric": "Pixel-Flipping", "init_params": {"perturb_func": "nope"}},
+        {"metric": "Pixel-Flipping"},
         {"metric": "Complexity"},
     ]
     assert main(str(_write_config(config, tmp_path))) == 1
@@ -559,7 +570,7 @@ def test_a_metric_that_cannot_be_built_is_an_error_row(
     by_metric = dict(zip(df["metric"], df["status"], strict=True))
     assert by_metric == {"Pixel-Flipping": "error", "Complexity": "ok"}
     failed = df.loc[df["status"] == "error"].iloc[0]
-    assert "Unknown perturb_func 'nope'" in failed["detail"]
+    assert "cannot be built" in failed["detail"]
 
 
 @pytest.mark.integration

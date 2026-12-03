@@ -239,6 +239,7 @@ train_config:
                             # init_params left out or set to null are auto-detected:
                             #   num_classes -> number of unique classes in training labels
                             #   in_channels -> data.shape[1] (channel dim, after BCT normalisation)
+                            #   seq_len -> data.shape[2], for a model that takes it (PatchTST)
                             # The init_params of each built-in are listed below with the
                             # default the class itself uses; give only what you want to change.
     - model: FCN            # Fully Convolutional Network (Wang et al. 2017)
@@ -264,15 +265,28 @@ train_config:
                             #   num_blocks: 2              stacked mLSTM blocks
                             #   num_heads: 4               mLSTM heads (must divide embed_dim)
                             #   dropout: 0.0               block residual-branch dropout
-    - model: PatchTST       # channel-independent patch transformer (Nie et al. 2023)
+    - model: PatchTST       # channel-independent patch transformer (Nie et al. 2023), with the
+                            #   official repository's classification head
                             # init_params (defaults from xai4tsc.models.PatchTST):
                             #   d_model: 128               embedding dim (divisible by nhead)
-                            #   patch_len: 16              length of each patch
+                            #   patch_len: 16              length of each patch (series must be at
+                            #     least this long)
                             #   stride: 8                  step between patches (< patch_len overlaps)
-                            #   num_layers: 3              transformer-encoder layers
+                            #   num_layers: 3              transformer-encoder layers (post-norm,
+                            #     BatchNorm, GELU, residual attention, as the official code)
                             #   nhead: 8                   attention heads (must divide d_model)
                             #   dim_feedforward: 256       encoder feed-forward width
-                            #   dropout: 0.1               dropout inside the encoder
+                            #   dropout: 0.1               dropout after the positional encoding and
+                            #     inside the encoder
+                            #   revin: true                normalise each sample's channels first
+                            #   padding: "crop"            "crop" drops the first (T - patch_len) %
+                            #     stride steps from the patches (they still enter RevIN's mean and
+                            #     std: zero gradient, but perturbation methods see them); "end"
+                            #     pads `stride` steps instead, so every step is kept
+                            #   positional_encoding: "learned"   "learned" (built for one series
+                            #     length, seq_len) or "sincos" (any length)
+                            #   pooling: "last"            token per channel for the head: "last"
+                            #     (official) or "mean" (HuggingFace)
 
     # EXAMPLE - an external (non-built-in) model. Give a unique 'model' name plus the
     #   source file and the class in it; it is imported and added to the runner's

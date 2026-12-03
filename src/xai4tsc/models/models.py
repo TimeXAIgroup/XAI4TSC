@@ -5,6 +5,7 @@ import logging
 import math
 import re
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
@@ -12,6 +13,7 @@ import torch.nn.functional as F  # noqa: N812 — PyTorch ecosystem convention
 from torch import nn
 
 from ..models.base import ModelBase, OutputActivation
+from ..utils.utils import _accepts_named, _check_option
 
 logger = logging.getLogger(__name__)
 
@@ -162,14 +164,17 @@ def infer_init_params(
     data: np.ndarray,
     labels: np.ndarray,
     encoder: object | None = None,
+    *,
+    model_class: type | None = None,
     **given: object,
 ) -> dict:
     """
     Fill in the constructor arguments a dataset determines.
 
     ``num_classes``, ``in_channels`` and ``output_activation`` follow from the
-    data, so a model can be built without restating them.  A value in *given*
-    wins; ``None`` counts as not given.  Each inferred value is logged.
+    data, so a model can be built without restating them; so does ``seq_len``
+    for a *model_class* that takes it, such as :class:`PatchTST`.  A value in
+    *given* wins; ``None`` counts as not given.  Each inferred value is logged.
 
     Parameters
     ----------
@@ -183,6 +188,10 @@ def infer_init_params(
         then counts classes absent from *labels* too.  Without one,
         ``num_classes`` is the column count of 2-D labels, or the largest
         class index plus one for 1-D labels.
+    model_class : type, optional
+        The model to build. ``seq_len`` (the series length ``T``) is filled in
+        only when its constructor names it, so the result still splats into a
+        model that does not take it.
     **given : object
         Constructor arguments already chosen; passed through unchanged.
 
@@ -202,6 +211,10 @@ def infer_init_params(
             inferred["num_classes"] = int(labels.max()) + 1
     if given.get("in_channels") is None:
         inferred["in_channels"] = int(data.shape[1])
+    # The class's own signature is (*args, **kwargs) through ModelBase.__new__.
+    init = getattr(model_class, "__init__", None) if model_class else None
+    if given.get("seq_len") is None and _accepts_named(init, "seq_len"):
+        inferred["seq_len"] = int(data.shape[-1])
     # A 2-D target is one column per output: the outputs do not compete, so a
     # softmax over them would be wrong everywhere predict_probs is read.
     if given.get("output_activation") is None:
@@ -564,73 +577,236 @@ class LSTM(ModelBase):
         return self.classifier(feat)
 
 
+PatchTSTPadding = Literal["crop", "end"]
+"""How PatchTST fits patches to a series they do not tile."""
+
+PatchTSTPositionalEncoding = Literal["learned", "sincos"]
+"""PatchTST's positional encoding."""
+
+PatchTSTPooling = Literal["last", "mean"]
+"""How PatchTST pools the patch tokens of a channel for the head."""
+
+_PATCHTST_SOURCE = "yuqinie98/PatchTST@204c21e"
+
+
+class _ResidualAttention(nn.Module):
+    """
+    Multi-head self-attention that adds the previous layer's scores.
+
+    A port of the official ``_MultiheadAttention`` with ``res_attention=True``
+    (``PatchTST_supervised/layers/PatchTST_backbone.py:285-375``): the pre-softmax
+    scores of the previous layer are added to this layer's, as in RealFormer.
+
+    Parameters
+    ----------
+    d_model : int
+        Embedding width.
+    nhead : int
+        Number of heads; divides ``d_model``.
+    dropout : float
+        Dropout after the output projection.
+    """
+
+    def __init__(self, d_model: int, nhead: int, dropout: float) -> None:
+        super().__init__()
+        self.nhead = nhead
+        self.head_dim = d_model // nhead
+        self.W_Q = nn.Linear(d_model, d_model)
+        self.W_K = nn.Linear(d_model, d_model)
+        self.W_V = nn.Linear(d_model, d_model)
+        self.to_out = nn.Sequential(nn.Linear(d_model, d_model), nn.Dropout(dropout))
+
+    def forward(
+        self, x: torch.Tensor, prev: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the attended ``(n, N, d_model)`` and the pre-softmax scores."""
+        n = x.shape[0]
+        q = self.W_Q(x).view(n, -1, self.nhead, self.head_dim).transpose(1, 2)
+        k = self.W_K(x).view(n, -1, self.nhead, self.head_dim).permute(0, 2, 3, 1)
+        v = self.W_V(x).view(n, -1, self.nhead, self.head_dim).transpose(1, 2)
+        scores = (q @ k) * self.head_dim**-0.5
+        if prev is not None:
+            scores = scores + prev
+        out = F.softmax(scores, dim=-1) @ v  # official attn_dropout defaults to 0
+        out = out.transpose(1, 2).reshape(n, -1, self.nhead * self.head_dim)
+        return self.to_out(out), scores
+
+
+class _BatchNormTokens(nn.BatchNorm1d):
+    """BatchNorm over the embedding of ``(n, N, d_model)`` tokens."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Normalise each embedding feature over the tokens and the batch."""
+        return super().forward(x.transpose(1, 2)).transpose(1, 2)
+
+
+class _TSTEncoderLayer(nn.Module):
+    """
+    The official PatchTST encoder layer: post-norm, BatchNorm, GELU.
+
+    A port of ``TSTEncoderLayer`` (``PatchTST_backbone.py:222-283``) with its
+    defaults ``norm='BatchNorm'``, ``activation='gelu'``, ``res_attention=True``,
+    ``pre_norm=False``.
+
+    Parameters
+    ----------
+    d_model, nhead, dim_feedforward, dropout :
+        See :class:`PatchTST`.
+    """
+
+    def __init__(
+        self, d_model: int, nhead: int, dim_feedforward: int, dropout: float
+    ) -> None:
+        super().__init__()
+        self.self_attn = _ResidualAttention(d_model, nhead, dropout)
+        self.dropout_attn = nn.Dropout(dropout)
+        self.norm_attn = _BatchNormTokens(d_model)
+        self.ff = nn.Sequential(
+            nn.Linear(d_model, dim_feedforward),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(dim_feedforward, d_model),
+        )
+        self.dropout_ffn = nn.Dropout(dropout)
+        self.norm_ffn = _BatchNormTokens(d_model)
+
+    def forward(
+        self, x: torch.Tensor, prev: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the layer output and its attention scores for the next layer."""
+        attended, scores = self.self_attn(x, prev)
+        x = self.norm_attn(x + self.dropout_attn(attended))
+        x = self.norm_ffn(x + self.dropout_ffn(self.ff(x)))
+        return x, scores
+
+
 class PatchTST(ModelBase):
     """
     Channel-independent patch transformer for time series classification.
 
-    Adapts PatchTST (Nie et al., 2023) to classification. Each channel is
-    processed independently: the series is split into (optionally overlapping)
-    patches, each patch is linearly embedded to ``d_model``, a sinusoidal
-    positional encoding is added, and a stack of standard transformer-encoder
-    layers attends across patches. Patch representations are mean-pooled over
-    patches and then over channels, giving a fixed-size feature regardless of the
-    channel count ``C`` or series length ``T``, which a linear head maps to logits.
+    PatchTST (Nie et al., 2023) as published, with the classification head of the
+    official repository. Each channel is processed on its own: instance-normalised
+    (RevIN), split into patches, linearly embedded to ``d_model``, given a
+    positional encoding, and encoded by a stack of transformer layers. One token
+    per channel is kept and the channels' tokens are concatenated, so the head
+    ``Linear(C * d_model)`` sees which channel each feature came from.
+
+    The official repository trains only forecasters; its classification head
+    (``ClassificationHead``) sits in the self-supervised code base, which patches
+    outside the model. The defaults follow that code path, each against the
+    source (``yuqinie98/PatchTST`` at ``204c21e``):
+
+    ===================  ======================================================
+    Part                 Default, and where the official code does it
+    ===================  ======================================================
+    Normalisation        RevIN per sample and channel, ``affine=False``, the
+                         statistics detached
+                         (``PatchTST_self_supervised/patchtst_finetune.py:37``
+                         ``--revin 1``; ``src/callback/transforms.py`` RevInCB;
+                         ``PatchTST_supervised/layers/RevIN.py:35-41``)
+    Patching             crop the first ``(T - patch_len) % stride`` steps so
+                         the patches tile the rest
+                         (``src/callback/patch_mask.py:73-84``)
+    Positional encoding  learned, initialised uniform(-0.02, 0.02)
+                         (``PatchTST_layers.py:96-121``, ``pe='zeros'``,
+                         ``learn_pe=True``)
+    Encoder layer        post-norm, BatchNorm, GELU, residual attention
+                         (``PatchTST_backbone.py:222-375``)
+    Head                 last patch token per channel, channels concatenated,
+                         ``Linear(C * d_model)``
+                         (``src/models/patchTST.py:94-110``)
+    ===================  ======================================================
+
+    The options are the variants the published code itself has: ``padding="end"``
+    is the forecasting default (``PatchTST_supervised/run_longExp.py:45``,
+    ``ReplicationPad1d((0, stride))``), ``positional_encoding="sincos"`` the
+    official normalised sinusoid (``PatchTST_layers.py:61-70``) kept fixed, as
+    upstream's ``learn_pe=False`` and HuggingFace's default do, so any length
+    works (upstream's default ``learn_pe=True`` would train it), and
+    ``pooling="mean"`` the head of HuggingFace's ``PatchTSTForClassification``.
+
+    Notes
+    -----
+    With ``padding="crop"`` the cropped steps reach the model only through
+    RevIN's mean and standard deviation, which are taken over the whole series as
+    upstream does. Gradient methods give them zero relevance (the statistics are
+    detached); perturbation methods and metrics still see them. With the defaults
+    ``patch_len=16, stride=8`` that is at most seven steps at the start of the
+    series; ``padding="end"`` keeps every step.
+
+    RevIN detaches its mean and standard deviation, as the official layer does, so
+    gradients treat them as constants.
+
+    A learned positional encoding has one row per patch, so the model is built for
+    one series length ``seq_len``; the runner infers it from the data.
+
+    Captum note: the internal patching does not block attribution; gradients flow
+    through the patch-embedding ``Linear`` back to the raw ``(B, C, T)`` input.
+
+    Input shape:  ``(B, in_channels, seq_len)``
+    Output shape: ``(B, num_classes)`` (logits)
 
     Reference
     ---------
     Nie, Nguyen, Sinthong & Kalagnanam, *A Time Series is Worth 64 Words:
-    Long-term Forecasting with Transformers*, ICLR 2023 (PatchTST). For a
-    transformer purpose-built for multivariate TSC, see ConvTran (Foumani et al.,
-    2024) — a documented future alternative, not implemented here.
-
-    Notes
-    -----
-    A **sinusoidal** positional encoding (computed per forward pass) is used
-    rather than a learnable one so the model is agnostic to the number of patches,
-    and therefore to ``T`` — the constructor is not told the series length.
-    Series shorter than ``patch_len`` are right-padded (edge replication) up to a
-    single patch; longer series are right-padded so the patches tile ``T`` exactly.
-
-    Captum note: the internal patching does not block attribution — gradients flow
-    through the patch-embedding ``Linear`` back to the raw ``(B, C, T)`` input.
-
-    Input shape:  ``(B, in_channels, T)``
-    Output shape: ``(B, num_classes)`` (logits)
+    Long-term Forecasting with Transformers*, ICLR 2023.
 
     Parameters
     ----------
     in_channels : int
-        Number of input channels (1 for univariate, >1 for multivariate).
+        Number of input channels.
     num_classes : int
         Number of output classes.
+    seq_len : int, optional
+        Series length ``T``. Required by the learned positional encoding, whose
+        size depends on it; unused by ``"sincos"``.
     d_model : int
         Transformer embedding dimension. Must be divisible by ``nhead``.
         Defaults to 128.
     patch_len : int
-        Length of each patch. Defaults to 16.
+        Length of each patch; the series must be at least this long. Defaults
+        to 16.
     stride : int
         Step between consecutive patches (``< patch_len`` gives overlap).
         Defaults to 8.
     num_layers : int
-        Number of transformer-encoder layers. Defaults to 3.
+        Number of encoder layers. Defaults to 3.
     nhead : int
         Number of attention heads. Must divide ``d_model``. Defaults to 8.
     dim_feedforward : int
         Width of the encoder feed-forward sublayer. Defaults to 256.
     dropout : float
-        Dropout used inside the transformer encoder. Defaults to 0.1.
+        Dropout after the positional encoding and inside the encoder, as the
+        official ``dropout``. Defaults to 0.1.
+    revin : bool
+        Normalise each sample's channels to zero mean and unit variance first.
+        Defaults to ``True``.
+    padding : PatchTSTPadding
+        ``"crop"`` (default) or ``"end"``, see above.
+    positional_encoding : PatchTSTPositionalEncoding
+        ``"learned"`` (default) or ``"sincos"``.
+    pooling : PatchTSTPooling
+        ``"last"`` (default) or ``"mean"`` over a channel's patch tokens.
     output_activation : str
         ``"softmax"`` (default) or ``"sigmoid"``: what
         :func:`~xai4tsc.models.base.predict_probs` applies to this model's
         logits. ``"sigmoid"`` is for independent per-label outputs trained with
         :class:`~torch.nn.BCEWithLogitsLoss`. It is a constructor argument so it
         rides into the checkpoint's ``init_params`` and survives a reload.
+
+    Raises
+    ------
+    ValueError
+        If ``d_model`` is not divisible by ``nhead``, an option is unknown, or the
+        learned encoding has no ``seq_len`` (as a checkpoint written before this
+        layout records none) or one shorter than ``patch_len``.
     """
 
     def __init__(
         self,
         in_channels: int,
         num_classes: int,
+        seq_len: int | None = None,
         d_model: int = 128,
         patch_len: int = 16,
         stride: int = 8,
@@ -638,61 +814,98 @@ class PatchTST(ModelBase):
         nhead: int = 8,
         dim_feedforward: int = 256,
         dropout: float = 0.1,
+        revin: bool = True,
+        padding: PatchTSTPadding = "crop",
+        positional_encoding: PatchTSTPositionalEncoding = "learned",
+        pooling: PatchTSTPooling = "last",
         output_activation: OutputActivation = "softmax",
     ) -> None:
         super().__init__(output_activation=output_activation)
         if d_model % nhead != 0:
             msg = f"d_model ({d_model}) must be divisible by nhead ({nhead})."
             raise ValueError(msg)
+        _check_option("padding", padding, PatchTSTPadding)
+        _check_option(
+            "positional_encoding", positional_encoding, PatchTSTPositionalEncoding
+        )
+        _check_option("pooling", pooling, PatchTSTPooling)
         self.patch_len = patch_len
         self.stride = stride
+        self.revin = revin
+        self.padding = padding
+        self.pooling = pooling
         self.patch_embed = nn.Linear(patch_len, d_model)
-        encoder_layer = nn.TransformerEncoderLayer(
-            d_model=d_model,
-            nhead=nhead,
-            dim_feedforward=dim_feedforward,
-            dropout=dropout,
-            batch_first=True,
+        self.dropout = nn.Dropout(dropout)
+        if positional_encoding == "learned":
+            if seq_len is None:
+                raise ValueError(
+                    "PatchTST's learned positional encoding needs seq_len, the "
+                    "series length (the runner infers it from the data). A "
+                    f"checkpoint written before PatchTST followed {_PATCHTST_SOURCE} "
+                    "records none and cannot be loaded into this layout; retrain "
+                    "it."
+                )
+            pos = torch.empty(self._num_patches(seq_len), d_model)
+            nn.init.uniform_(pos, -0.02, 0.02)
+            self.pos_embed = nn.Parameter(pos)
+        else:
+            self.pos_embed = None
+        self.layers = nn.ModuleList(
+            _TSTEncoderLayer(d_model, nhead, dim_feedforward, dropout)
+            for _ in range(num_layers)
         )
-        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
-        self.head = nn.Linear(d_model, num_classes)
+        self.head = nn.Linear(in_channels * d_model, num_classes)
+
+    def _num_patches(self, t: int) -> int:
+        """Return the patch count for a series of length *t*."""
+        if t < self.patch_len:
+            raise ValueError(
+                f"PatchTST needs series of at least patch_len={self.patch_len} "
+                f"steps, got {t}."
+            )
+        n = (t - self.patch_len) // self.stride + 1
+        return n + 1 if self.padding == "end" else n
 
     @staticmethod
-    def _positional_encoding(
-        n: int, d: int, device: torch.device, dtype: torch.dtype
-    ) -> torch.Tensor:
-        """Return a standard sinusoidal positional encoding of shape ``(1, n, d)``."""
-        pos = torch.arange(n, device=device, dtype=dtype).unsqueeze(1)
-        div = torch.exp(
-            torch.arange(0, d, 2, device=device, dtype=dtype) * (-math.log(1e4) / d)
-        )
-        pe = torch.zeros(n, d, device=device, dtype=dtype)
+    def _sincos(n: int, d: int, device: torch.device) -> torch.Tensor:
+        """Return the official normalised sinusoidal encoding ``(n, d)``."""
+        pos = torch.arange(n, device=device).unsqueeze(1)
+        div = torch.exp(torch.arange(0, d, 2, device=device) * (-math.log(1e4) / d))
+        pe = torch.zeros(n, d, device=device)
         pe[:, 0::2] = torch.sin(pos * div)
         pe[:, 1::2] = torch.cos(pos * div)
-        return pe.unsqueeze(0)
+        pe = pe - pe.mean()
+        return pe / (pe.std() * 10)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass for input of shape ``(B, C, T)``."""
         b, c, t = x.shape
-        # Channel independence: each channel becomes its own sequence.
-        xi = x.reshape(b * c, 1, t)
-        # Right-pad (edge replication) so the patches tile the series exactly.
-        if t < self.patch_len:
-            pad = self.patch_len - t
+        n = self._num_patches(t)
+        if self.revin:
+            mean = x.mean(dim=-1, keepdim=True).detach()
+            std = torch.sqrt(x.var(dim=-1, keepdim=True, unbiased=False) + 1e-5)
+            x = (x - mean) / std.detach()
+        if self.padding == "end":
+            x = F.pad(x, (0, self.stride), mode="replicate")
         else:
-            rem = (t - self.patch_len) % self.stride
-            pad = (self.stride - rem) % self.stride
-        if pad:
-            xi = F.pad(xi, (0, pad), mode="replicate")
-        xi = xi.squeeze(1)
-        patches = xi.unfold(-1, self.patch_len, self.stride)  # (B*C, N, patch_len)
+            x = x[..., t - (self.patch_len + self.stride * (n - 1)) :]
+        patches = x.reshape(b * c, -1).unfold(-1, self.patch_len, self.stride)
         emb = self.patch_embed(patches)  # (B*C, N, d_model)
-        emb = emb + self._positional_encoding(
-            emb.shape[1], emb.shape[2], emb.device, emb.dtype
-        )
-        enc = self.encoder(emb)  # (B*C, N, d_model)
-        feat = enc.mean(dim=1).reshape(b, c, -1).mean(dim=1)  # (B, d_model)
-        return self.head(feat)
+        if self.pos_embed is None:
+            pos = self._sincos(n, emb.shape[-1], emb.device).to(emb.dtype)
+        elif self.pos_embed.shape[0] != n:
+            raise ValueError(
+                f"PatchTST was built for series with {self.pos_embed.shape[0]} "
+                f"patches (seq_len), got {t} steps giving {n}."
+            )
+        else:
+            pos = self.pos_embed
+        z = self.dropout(emb + pos)
+        scores = None
+        for layer in self.layers:
+            z, scores = layer(z, scores)
+        token = z[:, -1] if self.pooling == "last" else z.mean(dim=1)
+        return self.head(token.reshape(b, c * token.shape[-1]))
 
 
 def _parallel_mlstm(

@@ -128,6 +128,7 @@ def test_patchtst_trains_predicts_and_is_attributable(split_dataset, tmp_path):
             "init_params": {
                 "in_channels": 1,
                 "num_classes": 2,
+                "seq_len": train_data.shape[-1],
                 "d_model": 16,
                 "patch_len": 8,
                 "stride": 4,
@@ -624,6 +625,7 @@ _LEARN_CONFIGS = [
     {
         "model": "PatchTST",
         "init_params": {
+            "seq_len": 64,  # _make_separable_task's length
             "d_model": 16,
             "patch_len": 8,
             "stride": 4,

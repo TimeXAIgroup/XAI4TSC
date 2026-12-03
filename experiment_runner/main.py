@@ -341,7 +341,11 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                 try:
                     given = model_config.get("init_params") or {}
                     model_config["init_params"] = infer_init_params(
-                        train_data, train_labels, encoder, **given
+                        train_data,
+                        train_labels,
+                        encoder,
+                        model_class=MODELS.get(str(model_config["model"]).lower()),
+                        **given,
                     )
                     inferred = {
                         key

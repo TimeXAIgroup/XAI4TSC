@@ -306,7 +306,14 @@ def test_lstm_from_init_params():
 
 
 def _tiny_patchtst(**overrides):
-    cfg = {"d_model": 16, "patch_len": 8, "stride": 4, "num_layers": 1, "nhead": 2}
+    cfg = {
+        "d_model": 16,
+        "patch_len": 8,
+        "stride": 4,
+        "num_layers": 1,
+        "nhead": 2,
+        "seq_len": 64,
+    }
     cfg.update(overrides)
     return cfg
 
@@ -320,27 +327,110 @@ def test_patchtst_forward_output_shape():
 
 
 @pytest.mark.unit
-def test_patchtst_multivariate_forward():
+def test_patchtst_head_sees_every_channel_separately():
+    # Official ClassificationHead: channels concatenated, Linear(C * d_model).
     model = PatchTST(in_channels=5, num_classes=4, **_tiny_patchtst())
-    model.eval()
-    out = model(torch.randn(2, 5, 64))
-    assert out.shape == (2, 4)
+    assert model.head.in_features == 5 * 16
+    assert model.eval()(torch.randn(2, 5, 64)).shape == (2, 4)
+
+
+def _input_gradient(model, t):
+    x = torch.randn(1, 1, t, requires_grad=True)
+    model.eval()(x)[0, 0].backward()
+    return x.grad[0, 0].abs()
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("length", [3, 8, 37, 200])
-def test_patchtst_is_length_agnostic(length):
-    # Sinusoidal PE + replication padding handle T < patch_len and non-tiling T.
-    model = PatchTST(in_channels=1, num_classes=3, **_tiny_patchtst())
-    model.eval()
-    out = model(torch.randn(2, 1, length))
-    assert out.shape == (2, 3)
+def test_patchtst_crops_the_start_by_default():
+    # T=67, patch_len=8, stride=4: 15 patches tile the last 64 steps.
+    model = PatchTST(in_channels=1, num_classes=2, **_tiny_patchtst(seq_len=67))
+    assert model.pos_embed.shape[0] == 15
+    grad = _input_gradient(model, 67)
+    assert torch.all(grad[:3] == 0)  # cropped: only in RevIN's detached statistics
+    assert torch.all(grad[3:] > 0)
+
+
+@pytest.mark.unit
+def test_patchtst_end_padding_keeps_every_step():
+    # Official forecasting default: pad `stride` steps, one extra patch.
+    model = PatchTST(
+        in_channels=1, num_classes=2, **_tiny_patchtst(seq_len=67, padding="end")
+    )
+    assert model.pos_embed.shape[0] == 16
+    assert torch.all(_input_gradient(model, 67) > 0)
+
+
+@pytest.mark.unit
+def test_patchtst_learned_encoding_is_built_for_one_length():
+    with pytest.raises(ValueError, match="needs seq_len"):
+        PatchTST(in_channels=1, num_classes=2, **_tiny_patchtst(seq_len=None))
+    model = PatchTST(in_channels=1, num_classes=2, **_tiny_patchtst())
+    with pytest.raises(ValueError, match="built for series with 15 patches"):
+        model.eval()(torch.randn(2, 1, 80))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("length", [8, 37, 200])
+def test_patchtst_sincos_takes_any_length(length):
+    model = PatchTST(
+        in_channels=1,
+        num_classes=3,
+        **_tiny_patchtst(seq_len=None, positional_encoding="sincos"),
+    )
+    assert model.eval()(torch.randn(2, 1, length)).shape == (2, 3)
+
+
+@pytest.mark.unit
+def test_patchtst_rejects_a_series_shorter_than_a_patch():
+    with pytest.raises(ValueError, match="at least patch_len=8"):
+        PatchTST(in_channels=1, num_classes=2, **_tiny_patchtst(seq_len=5))
+
+
+@pytest.mark.unit
+def test_patchtst_mean_pooling_option():
+    model = PatchTST(in_channels=2, num_classes=3, **_tiny_patchtst(pooling="mean"))
+    assert model.eval()(torch.randn(2, 2, 64)).shape == (2, 3)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("padding", "start"), ("positional_encoding", "rope"), ("pooling", "max")],
+)
+def test_patchtst_rejects_unknown_options(key, value):
+    with pytest.raises(ValueError, match=key):
+        PatchTST(in_channels=1, num_classes=2, **_tiny_patchtst(**{key: value}))
 
 
 @pytest.mark.unit
 def test_patchtst_nhead_must_divide_d_model():
     with pytest.raises(ValueError, match="divisible by nhead"):
-        PatchTST(in_channels=1, num_classes=2, d_model=16, nhead=3)
+        PatchTST(in_channels=1, num_classes=2, d_model=16, nhead=3, seq_len=64)
+
+
+@pytest.mark.unit
+def test_a_patchtst_checkpoint_without_seq_len_fails_clearly(tmp_path):
+    # A checkpoint of the earlier layout records no seq_len in its config file.
+    model = PatchTST(in_channels=1, num_classes=2, **_tiny_patchtst())
+    ckpt = tmp_path / "PatchTST_epoch_1.pt"
+    model.save_model(ckpt, epoch=1)
+    cfg_path = ModelBase.config_path_for(ckpt)
+    cfg = json.loads(cfg_path.read_text())
+    del cfg["init_params"]["seq_len"]
+    cfg_path.write_text(json.dumps(cfg))
+
+    with pytest.raises(ValueError, match="cannot be loaded into this layout"):
+        load_model(ckpt, PatchTST)
+
+
+@pytest.mark.unit
+def test_a_patchtst_checkpoint_round_trips(tmp_path):
+    model = PatchTST(in_channels=2, num_classes=3, **_tiny_patchtst())
+    ckpt = tmp_path / "PatchTST_epoch_1.pt"
+    model.save_model(ckpt, epoch=1)
+    reloaded = load_model(ckpt, PatchTST)
+    x = torch.randn(2, 2, 64)
+    assert torch.equal(model.eval()(x), reloaded.eval()(x))
 
 
 @pytest.mark.unit
@@ -354,6 +444,15 @@ def test_patchtst_from_init_params():
     )
     out = model(torch.randn(2, 1, 64))
     assert out.shape == (2, 2)
+
+
+@pytest.mark.unit
+def test_seq_len_is_inferred_only_for_a_model_that_takes_it():
+    data = np.zeros((4, 3, 40), dtype=np.float32)
+    labels = np.array([0, 1, 0, 1])
+    assert infer_init_params(data, labels, model_class=PatchTST)["seq_len"] == 40
+    assert "seq_len" not in infer_init_params(data, labels, model_class=FCN)
+    assert "seq_len" not in infer_init_params(data, labels)
 
 
 # ── XLSTM ─────────────────────────────────────────────────────────────────────
@@ -445,26 +544,35 @@ def test_xlstm_from_init_params():
 
 
 @pytest.mark.unit
-def test_patchtst_channel_permutation_invariance():
-    # Channel-independent encoding + mean over channels => permuting channels
-    # must leave the output unchanged (exact up to float).
+def test_patchtst_head_knows_which_channel_a_feature_came_from():
+    # Channels are encoded independently but concatenated for the head, so
+    # permuting them changes the output (the old mean over channels did not).
     torch.manual_seed(0)
     model = PatchTST(in_channels=4, num_classes=3, **_tiny_patchtst())
     model.eval()
     x = torch.randn(2, 4, 64)
-    out = model(x)
-    permuted = model(x[:, [2, 0, 3, 1], :])
-    assert torch.allclose(out, permuted, atol=1e-5)
+    assert not torch.allclose(model(x), model(x[:, [2, 0, 3, 1], :]), atol=1e-5)
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("length", "expected"), [(5, 1), (8, 1), (16, 3), (18, 4), (20, 4)]
+    ("padding", "length", "expected"),
+    [
+        ("crop", 8, 1),
+        ("crop", 16, 3),
+        ("crop", 18, 3),
+        ("crop", 20, 4),
+        ("end", 8, 2),
+        ("end", 18, 4),
+    ],
 )
-def test_patchtst_patch_count(length, expected):
-    # patch_len=8, stride=4: padding tiles T into floor((T_pad-8)/4)+1 patches,
-    # with T<patch_len padded up to a single patch. Captured via the embed input.
-    model = PatchTST(in_channels=1, num_classes=2, **_tiny_patchtst())
+def test_patchtst_patch_count(padding, length, expected):
+    # patch_len=8, stride=4: (T - 8) // 4 + 1 patches, one more with end padding.
+    model = PatchTST(
+        in_channels=1,
+        num_classes=2,
+        **_tiny_patchtst(seq_len=None, positional_encoding="sincos", padding=padding),
+    )
     model.eval()
     captured = {}
     handle = model.patch_embed.register_forward_hook(
@@ -476,12 +584,14 @@ def test_patchtst_patch_count(length, expected):
 
 
 @pytest.mark.unit
-def test_patchtst_positional_encoding_formula():
-    pe = PatchTST._positional_encoding(4, 6, torch.device("cpu"), torch.float32)
-    assert pe.shape == (1, 4, 6)
-    # Position 0: sin(0)=0 at even indices, cos(0)=1 at odd indices.
-    assert torch.allclose(pe[0, 0, 0::2], torch.zeros(3), atol=1e-6)
-    assert torch.allclose(pe[0, 0, 1::2], torch.ones(3), atol=1e-6)
+def test_patchtst_sincos_is_the_official_normalised_sinusoid():
+    pe = PatchTST._sincos(4, 6, torch.device("cpu"))
+    assert pe.shape == (4, 6)
+    # The official PositionalEncoding(normalize=True): mean 0, std 0.1.
+    assert abs(pe.mean().item()) < 1e-6
+    assert abs(pe.std().item() - 0.1) < 1e-6
+    # Before normalising, position 0 is sin(0)=0 at even indices, cos(0)=1 at odd.
+    assert torch.all(pe[0, 1::2] > pe[0, 0::2])
 
 
 # ── Cross-model gradient flow ─────────────────────────────────────────────────
@@ -498,6 +608,7 @@ _TINY_MODEL_CONFIGS = [
             "d_model": 16,
             "patch_len": 8,
             "stride": 4,
+            "seq_len": 64,
             "num_layers": 1,
             "nhead": 2,
         },
@@ -842,7 +953,9 @@ def test_explicit_start_epoch_overrides_the_checkpoint(tmp_path):
 @pytest.mark.parametrize("model_class", list(MODELS.values()))
 def test_every_builtin_records_json_safe_init_params(model_class):
     # The sidecar is JSON, and a value it cannot encode means no sidecar at all.
-    model = model_class(in_channels=1, num_classes=2)
+    data = np.zeros((1, 1, 64), dtype=np.float32)
+    params = infer_init_params(data, np.array([1]), model_class=model_class)
+    model = model_class(**params)
 
     assert model._init_params, f"{model_class.__name__} records nothing"
     assert "self" not in model._init_params

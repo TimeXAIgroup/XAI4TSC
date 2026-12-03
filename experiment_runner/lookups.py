@@ -31,7 +31,7 @@ import inspect
 import logging
 import pkgutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -52,7 +52,7 @@ from xai4tsc.utils.fourier_transforms import (
     RFFTransform,
     STFTransform,
 )
-from xai4tsc.utils.perturbation import BASELINES
+from xai4tsc.utils.perturbation import BASELINES, baseline_replacement
 from xai4tsc.xai.base import ExplainerBase
 
 logger = logging.getLogger("xai4tsc.runner.lookups")
@@ -287,6 +287,64 @@ def load_external_components(config: dict) -> None:
                 continue
             if (cls := _load(id_key, base, entry[id_key], entry)) is not None:
                 table[key] = cls
+
+    # Custom perturbation functions, named `perturb_func: {source: ...}`.
+    for _, spec in perturb_func_specs(config):
+        if not isinstance(spec, dict) or not isinstance(spec.get("source"), str):
+            continue  # a name, or a malformed value the config check reports
+        source = spec["source"]
+        if source in _EXTERNAL_PERTURB_FUNCS:
+            continue
+        if not allow:
+            logger.warning(
+                "External perturb_func '%s' specified but "
+                "general.allow_external_code is false; not loading.",
+                source,
+            )
+            continue
+        func = load_from_path(source)
+        if not callable(func):
+            raise TypeError(
+                f"External perturb_func {source!r} must be a function, got {func!r}."
+            )
+        _EXTERNAL_PERTURB_FUNCS[source] = func
+
+
+def perturb_func_specs(config: dict) -> Iterator[tuple[str, object]]:
+    """
+    Yield every configured ``perturb_func`` with where it was set.
+
+    Covers explainer and metric entries and, through ``init_params.base``, the
+    explainer a wrapper nests, since a wrapped TSHAP takes one too.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved configuration dict.
+
+    Yields
+    ------
+    tuple of (str, object)
+        The config location, e.g.
+        ``"explanation_config.explainers[0] ('Frequency').init_params.base"``, and
+        the ``perturb_func`` value set there.
+    """
+    for section, list_key, id_key in (
+        ("explanation_config", "explainers", "explainer"),
+        ("evaluation_config", "metrics", "metric"),
+    ):
+        for index, entry in enumerate(config.get(section, {}).get(list_key) or []):
+            where = f"{section}.{list_key}[{index}]"
+            if isinstance(entry, dict):
+                where += f" ('{entry.get(id_key, '?')}')"
+            while isinstance(entry, dict) and isinstance(
+                entry.get("init_params"), dict
+            ):
+                init = entry["init_params"]
+                if init.get("perturb_func") is not None:
+                    yield where, init["perturb_func"]
+                entry = init.get("base")
+                where += ".init_params.base"
 
 
 # ── Lookup families ───────────────────────────────────────────────────────────
@@ -775,48 +833,80 @@ def build_transform(entry: dict | None) -> DomainTransform | None:
     return _TRANSFORM_LOOKUP.construct(entry.get("name"), entry.get("params"))
 
 
-# ── Quantus perturbation functions ────────────────────────────────────────────
+# ── Perturbation functions ────────────────────────────────────────────────────
 
-# shortcut: Quantus' own perturbation functions only, no dotted path to a custom
-# one (a function has no kind to check); add one if a config needs it.
 PERTURB_FUNCS: dict[str, Callable] = {
-    name: func
-    for name, func in inspect.getmembers(_quantus_perturb, inspect.isfunction)
-    if func.__module__ == _quantus_perturb.__name__
+    **{
+        name: func
+        for name, func in inspect.getmembers(_quantus_perturb, inspect.isfunction)
+        if func.__module__ == _quantus_perturb.__name__ and name.startswith("batch_")
+    },
+    "baseline_replacement": baseline_replacement,
 }
-"""Config ``perturb_func`` name on a Quantus metric -> Quantus perturbation function."""
+"""
+Config ``perturb_func`` name -> contract function, for Quantus metrics, TSHAP and
+the native evaluators.
+
+Only functions of the batched contract (:mod:`xai4tsc.utils.perturbation`): Quantus'
+``batch_*`` functions and our own. Quantus' other functions take other arguments
+and serve only the metric that defaults to them.
+"""
+
+_EXTERNAL_PERTURB_FUNCS: dict[str, Callable] = {}
+"""``source`` -> function, filled by :func:`load_external_components`."""
+
+# Baseline names Quantus' own functions understand; the others need ours.
+_QUANTUS_BASELINES = frozenset({"mean", "black", "white", "uniform"})
 
 
-def build_perturb_func(name: str) -> Callable:
+def build_perturb_func(spec: str | dict) -> Callable:
     """
-    Return the Quantus perturbation function a metric's ``perturb_func`` names.
+    Return the perturbation function a config ``perturb_func`` value names.
 
     Parameters
     ----------
-    name : str
-        A key of :data:`PERTURB_FUNCS`.
+    spec : str or dict
+        A key of :data:`PERTURB_FUNCS`, or ``{"source": "./file.py:function"}``
+        for a function loaded from a file by :func:`load_external_components`.
 
     Returns
     -------
     Callable
-        The Quantus function.
+        The function.
 
     Raises
     ------
     ValueError
-        If *name* is a TSHAP baseline name or not a Quantus perturbation function.
-        A baseline name used to resolve to TSHAP's ``(C, T)`` function, which
-        Quantus would call with ``(B, C*T)`` rows.
+        If *spec* is a baseline name, an unknown name, a mapping other than
+        ``{source: ...}``, or a source that was not loaded because
+        ``general.allow_external_code`` is false.
     """
-    if name in BASELINES:
-        raise ValueError(
-            f"perturb_func {name!r} is a TSHAP baseline name, not a Quantus "
-            "perturbation function. Drop perturb_func (the metric's default "
-            "already replaces by baseline) and set "
-            f"perturb_baseline: {name}."
+    if isinstance(spec, dict):
+        if set(spec) != {"source"}:
+            raise ValueError(
+                "perturb_func must be a name or {source: ./file.py:function}, "
+                f"got {spec!r}."
+            )
+        func = _EXTERNAL_PERTURB_FUNCS.get(spec["source"])
+        if func is None:
+            raise ValueError(
+                f"perturb_func source {spec['source']!r} was not loaded; loading a "
+                "function from a file needs general.allow_external_code: true."
+            )
+        return func
+    if isinstance(spec, str) and spec in BASELINES:
+        hint = (
+            ""
+            if spec in _QUANTUS_BASELINES
+            else " together with perturb_func: baseline_replacement"
         )
-    if name not in PERTURB_FUNCS:
         raise ValueError(
-            f"Unknown perturb_func {name!r}. Available: {sorted(PERTURB_FUNCS)}."
+            f"perturb_func {spec!r} is a baseline, not a perturbation function. "
+            f"Set perturb_baseline: {spec}{hint}."
         )
-    return PERTURB_FUNCS[name]
+    if not isinstance(spec, str) or spec not in PERTURB_FUNCS:
+        raise ValueError(
+            f"Unknown perturb_func {spec!r}. Available: {sorted(PERTURB_FUNCS)}, "
+            "or {source: ./file.py:function}."
+        )
+    return PERTURB_FUNCS[spec]

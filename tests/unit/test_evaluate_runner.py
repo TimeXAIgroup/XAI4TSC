@@ -4,36 +4,99 @@ import numpy as np
 import pytest
 from experiment_runner.evaluate import build_evaluator
 from experiment_runner.lookups import build_perturb_func
-from quantus.functions.perturb_func import baseline_replacement_by_indices
+from quantus.functions.perturb_func import batch_baseline_replacement_by_indices
+
+from xai4tsc.utils.perturbation import baseline_replacement
 
 
 @pytest.mark.unit
-def test_build_perturb_func_names_a_quantus_function():
-    func = build_perturb_func("baseline_replacement_by_indices")
-    assert func is baseline_replacement_by_indices
+@pytest.mark.parametrize(
+    ("name", "func"),
+    [
+        (
+            "batch_baseline_replacement_by_indices",
+            batch_baseline_replacement_by_indices,
+        ),
+        ("baseline_replacement", baseline_replacement),
+    ],
+)
+def test_build_perturb_func_names_a_contract_function(name, func):
+    assert build_perturb_func(name) is func
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["math.sqrt", "garbage", "random"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "math.sqrt",
+        "garbage",
+        "random",
+        # Quantus functions outside the batched contract are not in the lookup.
+        "baseline_replacement_by_indices",
+        "batched_translation",
+        "baseline_replacement_by_mask",
+        "baseline_replacement_by_shift",
+        "noisy_linear_imputation",
+    ],
+)
 def test_build_perturb_func_rejects_anything_else(name):
-    with pytest.raises(ValueError, match="perturb_func"):
+    with pytest.raises(ValueError, match="Unknown perturb_func"):
         build_perturb_func(name)
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["black", "white", "mean", "centroid", "uniform"])
-def test_a_baseline_name_on_a_quantus_metric_is_rejected(name):
-    # A baseline name used to reach Quantus as TSHAP's (C, T) function; the message
-    # says what to write instead. Raised before the metric runs.
+@pytest.mark.parametrize("name", ["black", "white", "mean", "uniform"])
+def test_a_quantus_baseline_name_as_perturb_func_says_to_set_the_baseline(name):
     conf = {
         "metric": "Region Segmentation",
         "init_params": {"perturb_func": name},
         "call_params": {},
     }
     with pytest.raises(
-        ValueError, match=f"Region Segmentation: .*perturb_baseline: {name}"
+        ValueError, match=rf"Region Segmentation: .*Set perturb_baseline: {name}\.$"
     ):
         build_evaluator(conf)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["min", "max", "centroid", "gaussian"])
+def test_one_of_our_baseline_names_also_names_baseline_replacement(name):
+    with pytest.raises(
+        ValueError,
+        match=f"perturb_baseline: {name} together with perturb_func: "
+        "baseline_replacement",
+    ):
+        build_perturb_func(name)
+
+
+@pytest.mark.unit
+def test_baseline_replacement_reaches_a_quantus_metric_tshap_and_a_native_metric():
+    from experiment_runner.explain import _build_from_entry
+
+    params = {"perturb_func": "baseline_replacement"}
+    quantus_metric = build_evaluator(
+        {"metric": "Pixel-Flipping", "init_params": params}
+    )
+    native = build_evaluator(
+        {"metric": "Frequency Perturbation", "init_params": params}
+    )
+    tshap = _build_from_entry("tshap", {**params, "perturb_baseline": "mean"})
+
+    assert quantus_metric._metric_class_params["perturb_func"] is baseline_replacement
+    assert native._perturb_func.func is baseline_replacement
+    assert tshap._perturb_func.func is baseline_replacement
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "spec", [{"source": "./nowhere.py:f"}, {"path": "./x.py:f"}, ["baseline"]]
+)
+def test_an_unloaded_or_malformed_perturb_func_spec_raises(spec, monkeypatch):
+    import experiment_runner.lookups as lookups
+
+    monkeypatch.setattr(lookups, "_EXTERNAL_PERTURB_FUNCS", {})
+    with pytest.raises(ValueError, match="perturb_func"):
+        build_perturb_func(spec)
 
 
 @pytest.mark.unit

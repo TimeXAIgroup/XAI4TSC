@@ -47,12 +47,12 @@ def build_evaluator(metric_conf: dict) -> EvaluatorBase:
     Raises
     ------
     ValueError
-        If a metric's ``perturb_func`` names no Quantus perturbation function.
+        If a metric's ``perturb_func`` names no perturbation function.
     """
     name = metric_conf["metric"]
     class_params = dict(metric_conf.get("init_params") or {})
     perturb = class_params.get("perturb_func")
-    if isinstance(perturb, str):
+    if isinstance(perturb, str | dict):
         try:
             class_params["perturb_func"] = build_perturb_func(perturb)
         except ValueError as exc:

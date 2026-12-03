@@ -29,7 +29,9 @@ from .lookups import (
     build_encoder,
     build_loss,
     build_optimizer,
+    build_perturb_func,
     load_external_components,
+    perturb_func_specs,
 )
 from .utils import merge_dicts
 
@@ -1194,6 +1196,30 @@ def _validate_training_lookups(config: dict, issues: ConfigIssues) -> None:
                 issues.error(where, str(exc))
 
 
+def _validate_perturb_funcs(config: dict, issues: ConfigIssues) -> None:
+    """
+    Check that each explainer's and metric's ``perturb_func`` resolves.
+
+    A wrapper's nested ``base`` is included, as in the entry check.
+
+    Only the name (or the loaded ``source``) is checked, as for component names;
+    ``perturb_baseline`` and ``perturb_func_kwargs`` values fail when the
+    function runs, as an error row.
+
+    Parameters
+    ----------
+    config : dict
+        The resolved config, after :func:`load_external_components`.
+    issues : ConfigIssues
+        Collector to append to.
+    """
+    for where, spec in perturb_func_specs(config):
+        try:
+            build_perturb_func(spec)
+        except ValueError as exc:
+            issues.error(where, str(exc))
+
+
 def _validate_visualization_types(config: dict, issues: ConfigIssues) -> None:
     """
     Check each explainer's ``visualization_type`` against the plot styles.
@@ -1393,6 +1419,7 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
     _validate_visualization_types(config, issues)
     _validate_hyperparams(config, issues)
     _validate_training_lookups(config, issues)
+    _validate_perturb_funcs(config, issues)
 
     # Component names and entry keys, collected so one run reports all of them.
     _validate_entries(config, issues)

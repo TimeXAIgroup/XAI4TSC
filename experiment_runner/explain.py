@@ -19,7 +19,7 @@ from xai4tsc.data.base import decode_labels
 from xai4tsc.utils.utils import dict_to_args
 from xai4tsc.xai.explain import generate_explanation
 
-from .lookups import EXPLAINERS, build_transform
+from .lookups import EXPLAINERS, build_perturb_func, build_transform
 
 if TYPE_CHECKING:
     from sklearn.preprocessing import LabelEncoder, OneHotEncoder, OrdinalEncoder
@@ -177,10 +177,11 @@ def _build_from_entry(
     """
     Build an explainer from its name and ``init_params``, resolving runner specs.
 
-    YAML cannot hold the objects some constructors take, so three values are
+    YAML cannot hold the objects some constructors take, so four values are
     built first: a ``transform`` spec into a transform, a wrapper's ``base`` entry
-    into the explainer it names (in the same way, recursively), and a
-    ``background_data`` selector into the split it names.
+    into the explainer it names (in the same way, recursively), a
+    ``background_data`` selector into the split it names, and a ``perturb_func``
+    name or ``{source: ...}`` into its function.
 
     Parameters
     ----------
@@ -208,6 +209,8 @@ def _build_from_entry(
         params["background_data"] = _resolve_background_data(
             params["background_data"], splits
         )
+    if isinstance(params.get("perturb_func"), str | dict):
+        params["perturb_func"] = build_perturb_func(params["perturb_func"])
     return build_explainer(name, params)
 
 

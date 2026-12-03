@@ -552,6 +552,80 @@ def test_the_loader_is_not_part_of_the_package():
     assert not hasattr(xai4tsc.utils, "load_from_path")
 
 
+# ── perturb_func ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_an_unknown_perturb_func_is_a_config_error():
+    cfg = _minimal_user_config()
+    cfg["evaluation_config"]["metrics"] = [
+        {"metric": "Pixel-Flipping", "init_params": {"perturb_func": "garbage"}}
+    ]
+    cfg = config_resolve(cfg, MASTER_CONFIG)
+    with pytest.raises(ValueError, match=r"Pixel-Flipping.*Unknown perturb_func"):
+        config_sanity_check(cfg)
+
+
+@pytest.mark.unit
+def test_a_perturb_func_in_a_wrapped_base_is_checked_before_the_run():
+    cfg = _minimal_user_config()
+    base = {
+        "explainer": "TSHAP",
+        "init_params": {"perturb_func": "garbage", "perturb_baseline": "mean"},
+    }
+    cfg["explanation_config"]["explainers"] = [
+        {"explainer": "Frequency", "init_params": {"base": base}}
+    ]
+    cfg = config_resolve(cfg, MASTER_CONFIG)
+    with pytest.raises(
+        ValueError, match=r"\('Frequency'\)\.init_params\.base: Unknown perturb_func"
+    ):
+        config_sanity_check(cfg)
+
+
+def _perturb_func_config(tmp_path, allow, wrapped=False):
+    path = tmp_path / "my_perturb.py"
+    path.write_text("def keep(arr, indices, perturb_baseline):\n    return arr\n")
+    cfg = _minimal_user_config()
+    cfg["general"]["allow_external_code"] = allow
+    spec = {"source": f"{path}:keep"}
+    cfg["explanation_config"]["explainers"] = [{"explainer": "Integrated_Gradients"}]
+    if wrapped:
+        base = {"explainer": "TSHAP", "init_params": {"perturb_func": spec}}
+        cfg["explanation_config"]["explainers"].append(
+            {"explainer": "Frequency", "init_params": {"base": base}}
+        )
+    else:
+        cfg["evaluation_config"]["metrics"] = [
+            {"metric": "Pixel-Flipping", "init_params": {"perturb_func": spec}}
+        ]
+    return config_resolve(cfg, MASTER_CONFIG), spec["source"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_custom_perturb_func_loads_from_a_file_with_the_flag(
+    tmp_path, monkeypatch, wrapped
+):
+    import experiment_runner.lookups as lookups
+
+    monkeypatch.setattr(lookups, "_EXTERNAL_PERTURB_FUNCS", {})
+    cfg, source = _perturb_func_config(tmp_path, allow=True, wrapped=wrapped)
+    assert config_sanity_check(cfg) is True
+    assert lookups.build_perturb_func({"source": source}).__name__ == "keep"
+
+
+@pytest.mark.unit
+def test_a_custom_perturb_func_is_refused_without_the_flag(tmp_path, monkeypatch):
+    import experiment_runner.lookups as lookups
+
+    monkeypatch.setattr(lookups, "_EXTERNAL_PERTURB_FUNCS", {})
+    cfg, _ = _perturb_func_config(tmp_path, allow=False)
+    with pytest.raises(ValueError, match="allow_external_code: true"):
+        config_sanity_check(cfg)
+    assert lookups._EXTERNAL_PERTURB_FUNCS == {}
+
+
 # ── result_identities ─────────────────────────────────────────────────────────
 
 

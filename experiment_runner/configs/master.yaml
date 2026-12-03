@@ -377,7 +377,10 @@ explanation_config:
                             #   perturb_baseline: "centroid"   background: centroid (raises
                             #     without background_data) | mean | min | max | black (= min)
                             #     | white (= max) | uniform | gaussian | a number
-                            #   perturb_func_kwargs: null    extra baseline_replacement options,
+                            #   perturb_func: null           null = baseline_replacement; or a
+                            #     perturbation function, see "Perturbation" under
+                            #     evaluation_config.metrics (TSHAP needs a pointwise one)
+                            #   perturb_func_kwargs: null    extra options for perturb_func,
                             #     e.g. {per_channel: true} for per-channel statistics
                             #   n_perturb_samples: 1       background draws to average (Eq. 8);
                             #     only meaningful for "gaussian" or "uniform"
@@ -503,6 +506,19 @@ evaluation_config:
                             # and need the explanation in the model-native domain, the
                             # one the model's inputs live in (the time domain for every
                             # dataset shipped here).
+                            # Perturbation (init_params of every perturbing metric, and of
+                            #   TSHAP):
+                            #   perturb_func: a name - baseline_replacement,
+                            #     batch_baseline_replacement_by_indices, batch_uniform_noise,
+                            #     batch_gaussian_noise - or {source: ./my_perturb.py:my_func}
+                            #     for your own function (needs general.allow_external_code).
+                            #     Unset, a Quantus metric keeps Quantus' own default.
+                            #   perturb_baseline: a number, mean, black (sample min), white
+                            #     (sample max) or uniform work with Quantus' default and with
+                            #     baseline_replacement; min, max, centroid and gaussian need
+                            #     baseline_replacement.
+                            #   perturb_func_kwargs: further keyword arguments for perturb_func,
+                            #     e.g. {per_channel: true} for baseline_replacement.
                             # Per-entry runner keys, available on every metric:
                             #   animate: false        write a GIF of the perturbation curve,
                             #     one per scored target (animation_<metric>_<target>.gif);
@@ -522,7 +538,7 @@ evaluation_config:
                             #   lower_bound: 0.2   radius of the perturbation ball
     - metric: Completeness
                             # init_params:
-                            #   perturb_baseline: "black"   baseline for perturbed features: black, white, mean, random
+                            #   perturb_baseline: "black"   baseline for perturbed features: black, white, mean, uniform
     - metric: Complexity    # attribution-only: scores any explanation domain
     - metric: Consistency
     - metric: Continuity Test
@@ -649,12 +665,18 @@ evaluation_config:
                             # init_params:
                             #   features_in_step: 1            frequency coefficients perturbed per step
                             #   perturb_baseline: 0.0          value perturbed coefficients are set to
+                            #     (a number: the coefficients are complex, so a name raises)
                             #   return_aoc_per_sample: false   true = per-sample AOC (1 - AUC/steps); false = raw curves
+                            #   perturb_func: null             null = baseline_replacement; see
+                            #     "Perturbation" above
+                            #   perturb_func_kwargs: null
     - metric: Time-Frequency Perturbation  # STFT pixel-flipping; needs a TIME_FREQUENCY explainer
                             # init_params:
                             #   features_in_step: 5
                             #   perturb_baseline: 0.0
                             #   return_aoc_per_sample: false
+                            #   perturb_func: null
+                            #   perturb_func_kwargs: null
     - metric: Time-Frequency AUC
                             # init_params:
                             #   return_aggregate: true   true = mean AUC over valid samples; false = per-sample list

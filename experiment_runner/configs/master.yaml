@@ -57,7 +57,7 @@ general:
   device: "use_available"   # "use_available" (the accelerator this torch build supports,
                             #   e.g. CUDA or MPS, if usable, else the CPU), "cpu", "cuda", "mps"
   allow_external_code: false  # allow loading model/explainer/metric classes from
-                            #   user-supplied source files (class_name + class_path
+                            #   user-supplied source files ('source: file.py:Class'
                             #   on a model/explainer/metric entry). Executes arbitrary
                             #   Python; opt in explicitly. See the entries below.
   allow_kwargs: false       # allow passing parameters the runner cannot verify. A
@@ -275,12 +275,11 @@ train_config:
                             #   dropout: 0.1               dropout inside the encoder
 
     # EXAMPLE - an external (non-built-in) model. Give a unique 'model' name plus the
-    #   class and the source file it lives in; it is imported and added to the
-    #   runner's tables. Requires general.allow_external_code: true. Explainer and metric
-    #   entries take the same two keys.
+    #   source file and the class in it; it is imported and added to the runner's
+    #   tables. Requires general.allow_external_code: true. Explainer and metric
+    #   entries take the same key.
     # - model: MyModel
-    #   class_name: MyModel           # class defined in the source file
-    #   class_path: ./my_model.py     # path to the .py source file
+    #   source: ./my_model.py:MyModel   # <path to the .py file>:<class in it>
     #   init_params:
     #     hidden_size: 64
 

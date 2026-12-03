@@ -476,8 +476,8 @@ class ConfigIssues:
 # the runner rather than passed to the component.
 _ENTRY_EXTRAS = {
     "dataset": frozenset({"init_params", "overrides"}),
-    "model": frozenset({"init_params", "model_ckpt_path", "class_name", "class_path"}),
-    "explainer": frozenset({"init_params", "call_params", "class_name", "class_path"}),
+    "model": frozenset({"init_params", "model_ckpt_path", "source"}),
+    "explainer": frozenset({"init_params", "call_params", "source"}),
     "metric": frozenset(
         {
             "init_params",
@@ -485,8 +485,7 @@ _ENTRY_EXTRAS = {
             "animate",
             "animate_sample",
             "animate_fps",
-            "class_name",
-            "class_path",
+            "source",
         }
     ),
 }
@@ -514,6 +513,9 @@ _RENAMED_ENTRY_KEYS = {
         "metric_call_params": "call_params",
     },
 }
+
+# 1.x keys of an external component, merged into the one `source` key.
+_SOURCE_KEYS_1X = frozenset({"class_name", "class_path"})
 
 _ENTRY_LABEL = {
     "dataset": "dataset setting",
@@ -559,7 +561,7 @@ def _check_component_name(
     else:
         hint = (
             f"{_suggest(name, set(registry))} Load an external one with "
-            "class_name and class_path (behind general.allow_external_code), or "
+            "source: ./file.py:ClassName (behind general.allow_external_code), or "
             "check the available names."
         )
     issues.error(where, f"{kind} '{name}' is not registered.{hint}")
@@ -867,6 +869,12 @@ def _validate_entry(
             continue
         if key in renamed:
             issues.error(where, f"'{key}' was renamed to '{renamed[key]}'.")
+        elif key in _SOURCE_KEYS_1X and kind != "dataset":
+            issues.error(
+                where,
+                f"'{key}' was replaced: class_name and class_path are one key, "
+                "'source: ./file.py:ClassName'.",
+            )
         elif kind in _PARAM_HOME and (key in params or kind == "metric"):
             # On an explainer the run would use the default and move the scores.
             report = issues.error if kind == "explainer" else issues.warn
@@ -1329,8 +1337,8 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
     """
     Check whether the supplied config contains errors.
 
-    First adds any external components declared via ``class_name`` /
-    ``class_path`` to the runner's tables (see
+    First adds any external components declared via ``source`` to the runner's
+    tables (see
     :func:`~experiment_runner.lookups.load_external_components`), then validates
     every component list entry against those tables, so external classes loaded
     from source are accepted.
@@ -1370,7 +1378,7 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
         omitted; otherwise the caller's report raises.
     """
     # Load external classes into the runner's tables before validating, so a
-    # configured `class_path` component resolves like a built-in.
+    # configured `source` component resolves like a built-in.
     load_external_components(config)
 
     own_report = issues is None

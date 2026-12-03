@@ -114,7 +114,7 @@ the instance) to ``load_model``, ``generate_explanation`` or ``evaluate``. The
 class is where its parameters and behaviour are
 documented. A custom component is a subclass of the matching base class,
 passed as an instance; the experiment runner loads one from a source file
-named by an entry's ``class_name`` and ``class_path``.
+named by an entry's ``source`` (``./my_model.py:MyModel``).
 
 **Models** (``xai4tsc.MODELS``)
 

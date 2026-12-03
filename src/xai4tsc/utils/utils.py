@@ -1,19 +1,11 @@
 """Low-level utilities: ``dict_to_args`` and ``rescale_array``."""
 
-import hashlib
-import importlib.machinery
-import importlib.util
 import inspect
-import logging
 import re
-import sys
-from pathlib import Path
 from types import FunctionType
 from typing import get_args
 
 import numpy as np
-
-logger = logging.getLogger(__name__)
 
 
 def dict_to_args(dict_to_filter: dict, func: FunctionType) -> dict:
@@ -58,70 +50,6 @@ def dict_to_args(dict_to_filter: dict, func: FunctionType) -> dict:
         if filter_key in dict_to_filter
     }
     return filtered_dict
-
-
-def load_class_from_path(path: str | Path, class_name: str) -> type:
-    """
-    Import a class by name from an external Python source file.
-
-    Executes the module at *path* (running arbitrary Python) and returns the
-    attribute named *class_name*. The module is registered under a name suffixed
-    with a hash of its path, so two different external files never collide in
-    ``sys.modules``.
-
-    This runs untrusted code. Callers are responsible for obtaining user consent
-    before invoking it, and so for gating it behind a setting the user controls
-    rather than calling it on a path that merely happens to be present.
-
-    Parameters
-    ----------
-    path : str or Path
-        Path to the ``.py`` file containing the class definition.
-    class_name : str
-        Name of the class to retrieve from the loaded module.
-
-    Returns
-    -------
-    type
-        The requested class object.
-
-    Raises
-    ------
-    FileNotFoundError
-        If *path* does not point to an existing file.
-    ImportError
-        If the module cannot be imported or does not define *class_name*.
-    """
-    path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(f"External source file not found: {path}")
-
-    logger.warning(
-        "Loading external source from %s — this executes arbitrary Python code.",
-        path,
-    )
-
-    # Unique module name so two external files never clash in sys.modules.
-    name_suffix = hashlib.sha1(str(path).encode()).hexdigest()[:10]
-    src_name = f"{path.stem}_{name_suffix}"
-    loader = importlib.machinery.SourceFileLoader(src_name, str(path))
-    spec = importlib.util.spec_from_loader(src_name, loader)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not create import spec for {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[src_name] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        sys.modules.pop(src_name, None)  # as importlib does for a failed import
-        raise
-
-    try:
-        return getattr(module, class_name)
-    except AttributeError as exc:
-        raise ImportError(
-            f"Class '{class_name}' not found in external source {path}"
-        ) from exc
 
 
 def rescale_array(

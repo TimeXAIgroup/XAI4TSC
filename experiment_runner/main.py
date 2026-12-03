@@ -887,7 +887,7 @@ def _build_model(
     Construct or reload the model a resolved ``models`` entry names.
 
     The class comes from :data:`~experiment_runner.lookups.MODELS`, so a
-    ``class_path`` model loaded by the config check is built like a built-in. A
+    ``source`` model loaded by the config check is built like a built-in. A
     checkpoint with a config file beside it is rebuilt from that file, and an
     entry ``init_params`` value that contradicts it raises; keys the entry does
     not set are not conflicts. A checkpoint without one is loaded into a model

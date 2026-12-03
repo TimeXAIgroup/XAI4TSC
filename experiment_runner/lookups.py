@@ -10,9 +10,8 @@ Two kinds of table live here:
 
 - Component tables (:data:`MODELS`, :data:`EXPLAINERS`, :data:`METRICS`,
   :data:`SYNTHETIC_DATASETS`), copied from the package catalogs and extended with
-  the ``class_name`` / ``class_path`` components of a config by
-  :func:`load_external_components`, which is gated by
-  ``general.allow_external_code``.
+  the ``source`` components of a config by :func:`load_external_components`,
+  which is gated by ``general.allow_external_code``.
 - :class:`Lookup` families (encoder, loss, optimizer, transform): a table plus a
   dotted-path escape hatch, so a loss that has no table entry still works. A
   dotted path must resolve to a class of the family's kind before anything is
@@ -25,9 +24,13 @@ an optimizer is deferred into a :func:`functools.partial` because it needs
 ``model.parameters()``, which only exists inside ``train_model``.
 """
 
+import hashlib
+import importlib.machinery
+import importlib.util
 import inspect
 import logging
 import pkgutil
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -73,9 +76,96 @@ SYNTHETIC_DATASETS: dict[str, type] = dict(xai4tsc.SYNTHETIC_DATASETS)
 """Config ``dataset`` -> synthetic dataset class."""
 
 
+def _split_source(source: str) -> tuple[Path, str]:
+    """
+    Split a ``source`` value into its file and its symbol.
+
+    Parameters
+    ----------
+    source : str
+        ``"path/to/file.py:Symbol"``. It is split at the last colon, so a Windows
+        drive letter stays part of the path.
+
+    Returns
+    -------
+    tuple of (Path, str)
+        The file and the name of the symbol in it.
+
+    Raises
+    ------
+    ValueError
+        If *source* is not a string of that form.
+    """
+    path, sep, symbol = source.rpartition(":") if isinstance(source, str) else ("",) * 3
+    if not (sep and path and symbol):
+        raise ValueError(
+            f"source must name a file and a symbol in it, as "
+            f"'./my_model.py:MyModel', got {source!r}."
+        )
+    return Path(path), symbol
+
+
+def load_from_path(source: str) -> object:
+    """
+    Import the symbol a ``source`` value names from a Python file.
+
+    Executes the file (running arbitrary Python) and returns the attribute named
+    after the colon, a class or a function. The module is registered under a name
+    suffixed with a hash of its path, so two different files never collide in
+    ``sys.modules``. Call it only behind ``general.allow_external_code``.
+
+    Parameters
+    ----------
+    source : str
+        ``"path/to/file.py:Symbol"``.
+
+    Returns
+    -------
+    object
+        The symbol.
+
+    Raises
+    ------
+    ValueError
+        If *source* is not of that form.
+    FileNotFoundError
+        If the file does not exist.
+    ImportError
+        If the file cannot be imported or does not define the symbol.
+    """
+    path, symbol = _split_source(source)
+    if not path.is_file():
+        raise FileNotFoundError(f"External source file not found: {path}")
+
+    logger.warning(
+        "Loading external source from %s - this executes arbitrary Python code.",
+        path,
+    )
+
+    # Unique module name so two external files never clash in sys.modules.
+    name_suffix = hashlib.sha1(str(path).encode()).hexdigest()[:10]
+    src_name = f"{path.stem}_{name_suffix}"
+    loader = importlib.machinery.SourceFileLoader(src_name, str(path))
+    spec = importlib.util.spec_from_loader(src_name, loader)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create import spec for {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[src_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(src_name, None)  # as importlib does for a failed import
+        raise
+
+    try:
+        return getattr(module, symbol)
+    except AttributeError as exc:
+        raise ImportError(f"'{symbol}' not found in external source {path}") from exc
+
+
 def _check_name_collision(kind: str, entry: dict, existing: object) -> None:
     """
-    Refuse a ``class_path`` entry whose name already denotes a different class.
+    Refuse a ``source`` entry whose name already denotes a different class.
 
     The same file and class name again (a second config in one process) is fine,
     and is compared without importing the file a second time.
@@ -92,17 +182,18 @@ def _check_name_collision(kind: str, entry: dict, existing: object) -> None:
     Raises
     ------
     ValueError
-        If the entry's class is not the one the table holds.
+        If the entry's class is not the one the table holds, or its ``source`` is
+        malformed.
     """
-    path, class_name = entry.get("class_path"), entry.get("class_name")
-    if not (path and class_name):
+    if not entry.get("source"):
         return
+    path, class_name = _split_source(entry["source"])
     try:
-        source = Path(inspect.getfile(existing)).resolve()
+        held_file = Path(inspect.getfile(existing)).resolve()
     except TypeError:  # a partial or other non-class entry
-        source = None
-    if getattr(existing, "__name__", None) == class_name and source == (
-        Path(path).resolve()
+        held_file = None
+    if getattr(existing, "__name__", None) == class_name and held_file == (
+        path.resolve()
     ):
         return
     held = (
@@ -119,11 +210,11 @@ def _check_name_collision(kind: str, entry: dict, existing: object) -> None:
 
 def load_external_components(config: dict) -> None:
     """
-    Add the config's ``class_name`` / ``class_path`` components to the tables.
+    Add the config's ``source`` components to the tables.
 
     A configured model, explainer or metric whose name is absent from its table but
-    whose entry supplies ``class_name`` and ``class_path`` is imported from that
-    source file and added, so the rest of the pipeline treats it like a built-in.
+    whose entry supplies ``source: path/to/file.py:ClassName`` is imported from that
+    file and added, so the rest of the pipeline treats it like a built-in.
 
     Gated by ``general.allow_external_code`` (default ``False``), because importing
     the file executes it. If a path is supplied while the flag is off, a warning is
@@ -143,33 +234,32 @@ def load_external_components(config: dict) -> None:
         :class:`~xai4tsc.xai.ExplainerBase`,
         :class:`~xai4tsc.evaluation.EvaluatorBase`).
     ValueError
-        If a ``class_path`` entry names a component the table already holds as a
-        different class, which would otherwise be used instead without notice.
+        If a ``source`` entry names a component the table already holds as a
+        different class, which would otherwise be used instead without notice, or
+        its ``source`` is not ``path:Symbol``.
     """
-    from xai4tsc.utils.utils import load_class_from_path
-
     allow = config.get("general", {}).get("allow_external_code", False)
 
     def _load(kind: str, base: type, name: str, item: dict) -> type | None:
-        path, class_name = item.get("class_path"), item.get("class_name")
-        if not (path and class_name):
+        source = item.get("source")
+        if not source:
             return None
         if not allow:
             logger.warning(
                 "External source '%s' specified for %s '%s' but "
                 "general.allow_external_code is false; not loading.",
-                path,
+                source,
                 kind,
                 name,
             )
             return None
-        cls = load_class_from_path(path, class_name)
+        cls = load_from_path(source)
         if not (isinstance(cls, type) and issubclass(cls, base)):
             raise TypeError(
                 f"External {kind} '{name}' must be a {base.__name__} subclass, "
                 f"got {cls!r}."
             )
-        logger.info("Loaded external %s '%s' from %s", kind, name, path)
+        logger.info("Loaded external %s '%s' from %s", kind, name, source)
         return cls
 
     # Models and explainers are looked up case-insensitively, metrics by their

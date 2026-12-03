@@ -395,8 +395,7 @@ def test_sanity_check_loads_external_model(ext_source, clean_registries):
     cfg["train_config"]["models"] = [
         {
             "model": "ExtModelName",
-            "class_name": "ExtModel",
-            "class_path": str(ext_source),
+            "source": f"{ext_source}:ExtModel",
         }
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
@@ -416,12 +415,11 @@ def test_sanity_check_loads_external_explainer_and_metric(ext_source, clean_regi
     cfg["explanation_config"]["explainers"] = [
         {
             "explainer": "ExtExpl",
-            "class_name": "ExtExplainer",
-            "class_path": str(ext_source),
+            "source": f"{ext_source}:ExtExplainer",
         }
     ]
     cfg["evaluation_config"]["metrics"] = [
-        {"metric": "ExtMet", "class_name": "ExtMetric", "class_path": str(ext_source)}
+        {"metric": "ExtMet", "source": f"{ext_source}:ExtMetric"}
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     assert config_sanity_check(cfg) is True
@@ -437,8 +435,7 @@ def test_sanity_check_external_blocked_when_flag_false(ext_source, clean_registr
     cfg["train_config"]["models"] = [
         {
             "model": "ExtModelName",
-            "class_name": "ExtModel",
-            "class_path": str(ext_source),
+            "source": f"{ext_source}:ExtModel",
         }
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
@@ -452,7 +449,7 @@ def test_sanity_check_external_missing_class_raises(ext_source, clean_registries
     cfg = _minimal_user_config()
     cfg["general"]["allow_external_code"] = True
     cfg["train_config"]["models"] = [
-        {"model": "Ext", "class_name": "NotThere", "class_path": str(ext_source)}
+        {"model": "Ext", "source": f"{ext_source}:NotThere"}
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     with pytest.raises(ImportError, match="NotThere"):
@@ -465,7 +462,7 @@ def test_sanity_check_external_wrong_base_raises(ext_source, clean_registries):
     cfg = _minimal_user_config()
     cfg["general"]["allow_external_code"] = True
     cfg["train_config"]["models"] = [
-        {"model": "Ext", "class_name": "ExtMetric", "class_path": str(ext_source)}
+        {"model": "Ext", "source": f"{ext_source}:ExtMetric"}
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     with pytest.raises(TypeError, match="ModelBase subclass"):
@@ -477,7 +474,7 @@ def test_external_class_under_a_built_in_name_raises(ext_source, clean_registrie
     cfg = _minimal_user_config()
     cfg["general"]["allow_external_code"] = True
     cfg["train_config"]["models"] = [
-        {"model": "FCN", "class_name": "ExtModel", "class_path": str(ext_source)}
+        {"model": "FCN", "source": f"{ext_source}:ExtModel"}
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     with pytest.raises(ValueError, match=r"'FCN' is already .*FCN.*'ExtModel'"):
@@ -491,13 +488,68 @@ def test_the_same_external_class_can_be_loaded_twice(ext_source, clean_registrie
     cfg = _minimal_user_config()
     cfg["general"]["allow_external_code"] = True
     cfg["train_config"]["models"] = [
-        {"model": "Ext", "class_name": "ExtModel", "class_path": str(ext_source)}
+        {"model": "Ext", "source": f"{ext_source}:ExtModel"}
     ]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     assert config_sanity_check(cfg) is True
     first = MODELS["ext"]
     assert config_sanity_check(cfg) is True
     assert MODELS["ext"] is first
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("key", ["class_name", "class_path"])
+def test_the_1x_external_keys_raise_naming_source(ext_source, clean_registries, key):
+    cfg = _minimal_user_config()
+    cfg["general"]["allow_external_code"] = True
+    cfg["train_config"]["models"] = [
+        {"model": "FCN", key: "ExtModel" if key == "class_name" else str(ext_source)}
+    ]
+    cfg = config_resolve(cfg, MASTER_CONFIG)
+    with pytest.raises(ValueError, match=rf"'{key}' was replaced.*'source: "):
+        config_sanity_check(cfg)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("source", ["./ext.py", "ExtModel", ":ExtModel", "./ext.py:"])
+def test_a_source_without_file_and_symbol_raises(source, clean_registries):
+    cfg = _minimal_user_config()
+    cfg["general"]["allow_external_code"] = True
+    cfg["train_config"]["models"] = [{"model": "Ext", "source": source}]
+    cfg = config_resolve(cfg, MASTER_CONFIG)
+    with pytest.raises(ValueError, match="source must name a file and a symbol"):
+        config_sanity_check(cfg)
+
+
+@pytest.mark.unit
+def test_load_from_path_returns_a_class_or_a_function(tmp_path):
+    from experiment_runner.lookups import load_from_path
+
+    path = tmp_path / "ext_funcs.py"
+    path.write_text(
+        "class Thing:\n    pass\n\n\ndef perturb(arr, indices):\n    return arr\n"
+    )
+    assert load_from_path(f"{path}:Thing").__name__ == "Thing"
+    func = load_from_path(f"{path}:perturb")
+    assert callable(func)
+    assert func.__name__ == "perturb"
+
+
+@pytest.mark.unit
+def test_load_from_path_keeps_a_drive_letter_in_the_path():
+    from experiment_runner.lookups import _split_source
+
+    path, symbol = _split_source(r"C:\work\ext.py:MyModel")
+    assert str(path) == r"C:\work\ext.py"
+    assert symbol == "MyModel"
+
+
+@pytest.mark.unit
+def test_the_loader_is_not_part_of_the_package():
+    import xai4tsc.utils
+
+    assert not hasattr(xai4tsc.utils, "load_class_from_path")
+    assert not hasattr(xai4tsc.utils, "load_from_path")
 
 
 # ── result_identities ─────────────────────────────────────────────────────────

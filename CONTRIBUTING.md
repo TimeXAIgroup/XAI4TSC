@@ -129,7 +129,7 @@ instance to the package API. Nothing has to be registered. A built-in also gets 
 entry in the fitting catalog `MODELS`/`EXPLAINERS`/`METRICS`, a plain name-to-class
 dict for discovery and the docs, which the runner's lookup tables
 (`experiment_runner/lookups.py`) are built from. A runner config reaches a class
-outside the package through `class_name` + `class_path` on its entry, behind
+outside the package through `source: ./my_model.py:MyModel` on its entry, behind
 `general.allow_external_code: true`. Write a unit test either way.
 
 ### A new model

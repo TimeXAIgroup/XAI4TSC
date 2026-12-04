@@ -129,20 +129,20 @@ def test_the_table_holds_only_target_encoders():
 def test_the_shipped_names_round_trip_through_the_package():
     # Each shipped name, exercised end to end on the shape it reads and the
     # target rank it returns: 1-D is class indices, 2-D is one column per output.
-    from xai4tsc.data.base import _fit_label_encoder
+    from xai4tsc.data import fit_label_encoder
 
     scalars = np.array([2, 0, 1, 0])
-    _, targets = _fit_label_encoder(scalars, build_encoder("label"))
+    _, targets = fit_label_encoder(scalars, build_encoder("label"))
     assert targets.tolist() == [2, 0, 1, 0]
     assert targets.dtype == np.int64
 
     rows = np.array([[0, 1], [1, 1], [0, 1], [0, 0]])
 
-    encoder, targets = _fit_label_encoder(rows, build_encoder("powerset"))
+    encoder, targets = fit_label_encoder(rows, build_encoder("powerset"))
     assert targets.tolist() == [1, 2, 1, 0]
     np.testing.assert_array_equal(encoder.inverse_transform(targets), rows)
 
-    encoder, targets = _fit_label_encoder(rows, build_encoder("multihot"))
+    encoder, targets = fit_label_encoder(rows, build_encoder("multihot"))
     np.testing.assert_array_equal(targets, rows)
     assert targets.dtype == np.int64
     assert encoder.classes_.tolist() == [0, 1], "one entry per model output"

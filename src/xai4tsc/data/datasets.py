@@ -19,11 +19,11 @@ from .base import (
     Layout,
     SampleStrategy,
     SeriesPosition,
-    _assemble_splits,
     _ensure_bct,
-    _fit_label_encoder,
-    _handle_missing,
     _stratified_or_random,
+    assemble_splits,
+    fit_label_encoder,
+    handle_missing,
 )
 from .data_loaders import _load_numpy
 
@@ -310,8 +310,8 @@ class UcrUeaDataset(DatasetBase):
         data_test, labels_test = self._finish_archive(*test, idx_test, "TEST")
 
         # Imputed per file, before the common-length pad adds zeros.
-        data_train = _handle_missing(data_train, impute_missing, "TRAIN split")
-        data_test = _handle_missing(data_test, impute_missing, "TEST split")
+        data_train = handle_missing(data_train, impute_missing, "TRAIN split")
+        data_test = handle_missing(data_test, impute_missing, "TEST split")
 
         # Each file of a ragged set is padded to its own longest series; pad both
         # to the longer one so train and test share T.
@@ -323,11 +323,11 @@ class UcrUeaDataset(DatasetBase):
             ]
         )
         # Fit encoder on union of both splits so all classes are represented
-        encoder, targets = _fit_label_encoder(
+        encoder, targets = fit_label_encoder(
             np.concatenate([labels_train, labels_test]), encoder
         )
         n_train, n = len(data_train), len(data)
-        self._splits = _assemble_splits(
+        self._splits = assemble_splits(
             data, targets, None, [np.arange(n_train), np.arange(n_train, n)]
         )
         self._encoder = encoder
@@ -1058,8 +1058,8 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
             metadata = metadata.iloc[rows].reset_index(drop=True)
         bounds = np.cumsum([len(i) for i in keep])[:-1]
 
-        encoder, targets = _fit_label_encoder(labels, encoder)
-        splits = _assemble_splits(
+        encoder, targets = fit_label_encoder(labels, encoder)
+        splits = assemble_splits(
             data, targets, metadata, np.split(np.arange(len(rows)), bounds)
         )
         splits = [(x, y, self._scope_metadata(m, encoder)) for x, y, m in splits]

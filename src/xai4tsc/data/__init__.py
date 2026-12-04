@@ -12,6 +12,8 @@ Submodules:
   encoding, save/load of pre-split data) and the two encoders for multi-hot
   labels: :class:`MultiHotLabelEncoder`, which keeps one column per output, and
   :class:`PowersetLabelEncoder`, which collapses each combination to one index.
+  :func:`handle_missing`, :func:`fit_label_encoder` and :func:`assemble_splits`
+  are for a ``split()`` override on a dataset that owns its partition.
 
 Construct the class for the data at hand: :class:`UcrUeaDataset` for an archive
 dataset, :class:`LocalDataset` for files on disk, or a :class:`SyntheticDataset`
@@ -22,8 +24,11 @@ from .base import (
     DatasetBase,
     MultiHotLabelEncoder,
     PowersetLabelEncoder,
+    assemble_splits,
     class_names,
     decode_labels,
+    fit_label_encoder,
+    handle_missing,
 )
 from .data_loaders import load_json, load_metadata
 from .datasets import (
@@ -43,8 +48,11 @@ __all__ = [
     "SynthMultilabelFreqDataset",
     "SyntheticDataset",
     "UcrUeaDataset",
+    "assemble_splits",
     "class_names",
     "decode_labels",
+    "fit_label_encoder",
+    "handle_missing",
     "load_json",
     "load_metadata",
 ]

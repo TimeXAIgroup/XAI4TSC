@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 from sklearn.preprocessing import LabelBinarizer, LabelEncoder, OrdinalEncoder
 
+from xai4tsc.data import assemble_splits, fit_label_encoder, handle_missing
 from xai4tsc.data.base import (
     DatasetBase,
     MultiHotLabelEncoder,
@@ -63,6 +64,67 @@ def _make_ragged_cases(lengths, n_channels=1, seed=0):
     """Build a list of ``(n_channels, length)`` cases, one per entry in *lengths*."""
     rng = np.random.default_rng(seed)
     return [rng.standard_normal((n_channels, length)) for length in lengths]
+
+
+# ── public split helpers ──────────────────────────────────────────────────────
+
+
+class _Folds(DatasetBase):
+    """A dataset that owns its partition, built only on the public helpers."""
+
+    def __init__(self, data, labels, metadata, folds):
+        super().__init__()
+        self._data, self._labels, self._metadata = data, labels, metadata
+        self._folds = folds
+
+    def load(self):
+        return self._data, self._labels, self._metadata
+
+    def split(self, encoder=None, impute_missing=False, **kwargs):
+        data, labels, metadata = self.load()
+        data = handle_missing(data, impute_missing, "Dataset")
+        encoder, targets = fit_label_encoder(labels, encoder)
+        parts = [np.flatnonzero(np.isin(self._folds, f)) for f in ([0, 1], [3], [2])]
+        self._splits = assemble_splits(data, targets, metadata, parts)
+        self._encoder = encoder
+        return self._splits, self._encoder
+
+
+@pytest.mark.unit
+def test_a_split_override_on_the_public_helpers_matches_the_default_form(
+    tmp_path,
+):
+    data, labels = _make_data(40, channels=2, n_classes=2)
+    data = data.astype(np.float64)  # copied to float32 like the default path
+    labels = np.array(["a", "b"], dtype="<U12")[labels]
+    folds = np.arange(40) % 4
+    labels[(folds == 3) & (np.arange(40) % 8 == 3)] = "only_in_test"
+    metadata = pd.DataFrame({"sample": np.arange(40)})
+
+    ds = _Folds(data, labels, metadata, folds)
+    splits, encoder = ds.split()
+    reference, _ = _split_dataset(data, labels, metadata)
+
+    assert [len(x) for x, _, _ in splits] == [20, 10, 10]
+    for (x, y, meta), (rx, ry, rmeta) in zip(splits, reference, strict=True):
+        assert x.dtype == rx.dtype == np.float32
+        assert x.shape[1:] == rx.shape[1:]
+        assert y.dtype == ry.dtype and y.ndim == ry.ndim
+        assert type(meta) is type(rmeta) is list
+        assert meta[0].keys() == rmeta[0].keys()
+    # Fit on all parts: a class seen only in test still has an index.
+    assert "only_in_test" in encoder.classes_
+    test_meta = splits[1][2]
+    assert [m["sample"] for m in test_meta] == np.flatnonzero(folds == 3).tolist()
+    ds.save_splits(tmp_path)
+    assert (tmp_path / "splits" / "val_x.npy").exists()
+
+    # NaN raises by default and is imputed on request, as on the default path.
+    data[0, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        ds.split()
+    splits, _ = ds.split(impute_missing=True)
+    assert not np.isnan(splits[0][0]).any()
 
 
 # ── _split_dataset ─────────────────────────────────────────────────────────────

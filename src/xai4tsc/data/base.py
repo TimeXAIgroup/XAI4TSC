@@ -96,28 +96,35 @@ def _impute_data(data: np.ndarray) -> np.ndarray:
     return np.where(np.isnan(data), mean, data).astype(np.float32)
 
 
-def _handle_missing(data: np.ndarray, impute_missing: bool, what: str) -> np.ndarray:
+def handle_missing(data: np.ndarray, impute_missing: bool, what: str) -> np.ndarray:
     """
     Return *data* unchanged, imputed, or raise, depending on NaN and the flag.
+
+    The NaN check the default and archive splits run before the data is
+    assembled; a :meth:`~xai4tsc.data.base.DatasetBase.split` override calls it
+    on its data before :func:`assemble_splits` and passes its ``impute_missing``
+    on.
 
     Parameters
     ----------
     data : np.ndarray
         Array of shape ``(B, C, T)``.
     impute_missing : bool
-        Impute NaN with :func:`_impute_data` instead of raising.
+        Replace each NaN with the mean of its channel over all samples and
+        timesteps instead of raising.
     what : str
-        Names the array in the message, e.g. ``"Dataset"``.
+        Names the array in the messages, e.g. ``"Dataset"``.
 
     Returns
     -------
     np.ndarray
-        *data*, imputed if it held NaN.
+        *data* itself if it holds no NaN, otherwise an imputed float32 copy.
 
     Raises
     ------
     ValueError
-        If *data* holds NaN and *impute_missing* is ``False``.
+        If *data* holds NaN and *impute_missing* is ``False``, or a channel holds
+        only NaN, so there is no mean to impute it with.
     """
     n_nan = int(np.isnan(data).sum())
     if not n_nan:
@@ -483,19 +490,21 @@ def _encoded_targets(encoder: object, labels: np.ndarray) -> np.ndarray:
     return targets.astype(np.int64, copy=False)
 
 
-def _fit_label_encoder(labels: np.ndarray, encoder: object | None = None) -> tuple:
+def fit_label_encoder(labels: np.ndarray, encoder: object | None = None) -> tuple:
     """
     Fit *encoder* on *labels* and return it with the encoded targets.
 
-    Shared by :func:`_split_dataset` and by datasets that compute their own
-    partition (see :meth:`~xai4tsc.data.base.DatasetBase.split` overrides), so the
-    default encoder, the target contract and the class-name log line are written
-    once.
+    For a :meth:`~xai4tsc.data.base.DatasetBase.split` override that owns its
+    partition (archive files, published folds), together with
+    :func:`assemble_splits`; the default split uses it too, so the default
+    encoder, the target checks and the logged class-name map are the same on
+    every path. Pass the labels of all parts together: an encoder fit on one part
+    gives a class that only occurs in another part no index.
 
     Parameters
     ----------
     labels : np.ndarray
-        Raw labels in the form the encoder consumes: scalars for
+        Raw labels of every part, in the form the encoder consumes: scalars for
         :class:`~sklearn.preprocessing.LabelEncoder`, multi-hot rows for
         :class:`MultiHotLabelEncoder` and :class:`PowersetLabelEncoder`.
     encoder : object or None
@@ -506,7 +515,12 @@ def _fit_label_encoder(labels: np.ndarray, encoder: object | None = None) -> tup
     -------
     tuple[object, np.ndarray]
         The fitted encoder and the encoded targets (1-D class indices, or 2-D with
-        one column per model output).
+        one column per model output), row-aligned with *labels*.
+
+    Raises
+    ------
+    ValueError
+        If the encoder's output is not 1-D or 2-D integer codes.
     """
     encoder = _resolve_encoder(encoder)
     encoder.fit(labels)
@@ -515,36 +529,38 @@ def _fit_label_encoder(labels: np.ndarray, encoder: object | None = None) -> tup
     return encoder, targets
 
 
-def _assemble_splits(
+def assemble_splits(
     data: np.ndarray,
     labels: np.ndarray,
     metadata: pd.DataFrame | None,
     index_sets: list[np.ndarray],
 ) -> list[tuple]:
     """
-    Build ``[(x, y, metadata), ...]`` from precomputed per-split index arrays.
+    Build ``[(x, y, metadata), ...]`` from precomputed per-part index arrays.
 
-    The counterpart to :func:`_split_dataset` for a dataset that owns its own
-    partition: that function chooses the rows itself, this one is handed them. Both
-    produce the same shapes and the same metadata form (one list of per-sample
-    dicts per split), so the rest of the pipeline cannot tell which produced a
-    split.
+    For a :meth:`~xai4tsc.data.base.DatasetBase.split` override that owns its
+    partition, after :func:`fit_label_encoder`. The default split hands its own
+    indices to this function, so an override gets the same shapes, dtype and
+    metadata form (one list of per-sample dicts per part) and the rest of the
+    pipeline cannot tell which path produced a split.
 
     Parameters
     ----------
     data : np.ndarray
-        Full ``(B, C, T)`` array.
+        Full ``(B, C, T)`` array; each part is copied out as float32.
     labels : np.ndarray
-        Full label array, already encoded by :func:`_fit_label_encoder`.
+        Encoded targets from :func:`fit_label_encoder`, row-aligned with *data*.
     metadata : pd.DataFrame or None
-        Per-sample metadata, one row per sample, index-aligned with *data*.
+        Per-sample metadata, one row per sample, row-aligned with *data*.
     index_sets : list of np.ndarray
-        Row indices per split, in the project's ``[train, test, val]`` order.
+        Row indices per part in ``[train, test, val]`` order; leave out ``val``
+        for no validation split.
 
     Returns
     -------
     list of tuple
-        One ``(x, y, metadata)`` tuple per entry in *index_sets*.
+        One ``(x, y, metadata)`` tuple per entry in *index_sets*, with *metadata*
+        a list of per-sample dicts or ``None``.
     """
     records = metadata.to_dict("records") if metadata is not None else None
     splits = []
@@ -615,7 +631,7 @@ def _split_dataset(
     stratify: bool = True,
 ) -> tuple:
     """Split data into train / test / (optional) val with label encoding."""
-    encoder, labels = _fit_label_encoder(labels, encoder)
+    encoder, labels = fit_label_encoder(labels, encoder)
 
     # Fraction held out of training (validation + test combined).
     holdout = round(1 - train_split, 4)
@@ -641,7 +657,7 @@ def _split_dataset(
         )
         index_sets = [train_idx, test_idx, val_idx]
 
-    splits = _assemble_splits(data, labels, metadata, index_sets)
+    splits = assemble_splits(data, labels, metadata, index_sets)
     for what, (x, _, _) in zip(
         ("Training", "Test", "Validation"), splits, strict=False
     ):
@@ -977,7 +993,7 @@ class DatasetBase(ABC):
         data, labels, metadata = self._restrict_samples(data, labels, metadata, rng)
         data = self._restrict_length_numpy(data)
 
-        data = _handle_missing(data, impute_missing, "Dataset")
+        data = handle_missing(data, impute_missing, "Dataset")
         self._splits, self._encoder = _split_dataset(
             data,
             labels,

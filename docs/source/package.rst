@@ -336,4 +336,46 @@ relevant base class:
 - :class:`xai4tsc.xai.base.ExplainerBase` — subclass to add an explainer
 - :class:`xai4tsc.evaluation.base.EvaluatorBase` — subclass to add a metric
 
+A dataset whose partition is part of the dataset, such as published folds,
+overrides :meth:`~xai4tsc.data.base.DatasetBase.split` and builds the splits with
+:func:`~xai4tsc.data.handle_missing`, :func:`~xai4tsc.data.fit_label_encoder` and
+:func:`~xai4tsc.data.assemble_splits`, so they come out in the same form as the
+default split and NaN raises or is imputed as there. Fit the encoder on the labels of all parts together, so a class
+missing from one part still gets an index, pass the parts in
+``[train, test, val]`` order, and keep the splits and encoder on the instance for
+:meth:`~xai4tsc.data.base.DatasetBase.save_splits`. Without
+``use_predefined_splits`` the override hands the call to the default split, as
+the built-in datasets do, so the fractions a caller passes are not dropped:
+
+.. code-block:: python
+
+   import numpy as np
+   from xai4tsc.data import (
+       DatasetBase,
+       assemble_splits,
+       fit_label_encoder,
+       handle_missing,
+   )
+
+   class FoldDataset(DatasetBase):
+       def __init__(self, data, labels, folds):
+           super().__init__()
+           self.data, self.labels, self.folds = data, labels, folds
+
+       def load(self):
+           return self.data, self.labels, None
+
+       def split(self, *args, use_predefined_splits=False, **kwargs):
+           if not use_predefined_splits:
+               return super().split(*args, **kwargs)
+           data, labels, metadata = self.load()
+           impute = kwargs.get("impute_missing", False)
+           data = handle_missing(data, impute, "Dataset")
+           encoder, targets = fit_label_encoder(labels, kwargs.get("encoder"))
+           folds = ([1, 2, 3], [5], [4])  # train, test, val
+           parts = [np.flatnonzero(np.isin(self.folds, f)) for f in folds]
+           self._splits = assemble_splits(data, targets, metadata, parts)
+           self._encoder = encoder
+           return self._splits, self._encoder
+
 See the full :doc:`autoapi/xai4tsc/index` for complete details.

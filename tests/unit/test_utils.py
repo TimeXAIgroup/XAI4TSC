@@ -1,9 +1,8 @@
 """Unit tests for src/xai4tsc/utils/utils.py."""
 
-import numpy as np
 import pytest
 
-from xai4tsc.utils import dict_to_args, rescale_array
+from xai4tsc.utils import dict_to_args
 
 # ── dict_to_args ──────────────────────────────────────────────────────────────
 
@@ -45,36 +44,3 @@ def test_dict_to_args_keyword_only():
     assert "b" in result
     assert "c" in result
     assert "d" not in result
-
-
-# ── rescale_array ─────────────────────────────────────────────────────────────
-
-
-@pytest.mark.unit
-def test_rescale_array_min_max():
-    arr = np.array([0.0, 5.0, 10.0])
-    out = rescale_array(arr, new_min=0.0, new_max=1.0)
-    assert pytest.approx(out.min()) == 0.0
-    assert pytest.approx(out.max()) == 1.0
-
-
-@pytest.mark.unit
-def test_rescale_array_custom_range():
-    arr = np.array([1.0, 2.0, 3.0])
-    out = rescale_array(arr, new_min=-1.0, new_max=1.0)
-    assert pytest.approx(out.min()) == -1.0
-    assert pytest.approx(out.max()) == 1.0
-
-
-@pytest.mark.unit
-def test_rescale_array_flat_returns_new_min():
-    arr = np.full(10, 5.0)
-    out = rescale_array(arr, new_min=0.0, new_max=1.0)
-    assert np.all(out == 0.0)
-
-
-@pytest.mark.unit
-def test_rescale_array_output_dtype_float():
-    arr = np.array([1, 2, 3], dtype=np.int32)
-    out = rescale_array(arr)
-    assert np.issubdtype(out.dtype, np.floating)

@@ -1,11 +1,9 @@
-"""Low-level utilities: ``dict_to_args`` and ``rescale_array``."""
+"""Low-level utilities: ``dict_to_args``."""
 
 import inspect
 import re
 from types import FunctionType
 from typing import get_args
-
-import numpy as np
 
 
 def dict_to_args(dict_to_filter: dict, func: FunctionType) -> dict:
@@ -50,16 +48,6 @@ def dict_to_args(dict_to_filter: dict, func: FunctionType) -> dict:
         if filter_key in dict_to_filter
     }
     return filtered_dict
-
-
-def rescale_array(
-    array: np.ndarray, new_min: float = 0.0, new_max: float = 1.0
-) -> np.ndarray:
-    """Min-max rescale array values to [new_min, new_max]."""
-    a_min, a_max = array.min(), array.max()
-    if a_min == a_max:
-        return np.full_like(array, new_min, dtype=float)
-    return (array - a_min) / (a_max - a_min) * (new_max - new_min) + new_min
 
 
 def _filename_slug(name: object, fallback: str) -> str:

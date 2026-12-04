@@ -162,6 +162,92 @@ def test_plot_relevance_graph_type_skips_colorbar(tmp_path):
     assert out.exists()
 
 
+# ── colour scale ─────────────────────────────────────────────────────────────────
+
+
+def _scatters(monkeypatch, signal, relevance, rel_type="points", **kwargs):
+    """Plot without saving and return the colour-mapped artist of each channel."""
+    from matplotlib import pyplot as plt
+
+    figures = []
+    monkeypatch.setattr(plt, "show", lambda: figures.append(plt.gcf()))
+    plot_relevance(signal, relevance, rel_type=rel_type, **kwargs)
+    # The colourbar adds an axes of its own; only the plot axes hold relevance.
+    return [
+        (ax.images or ax.collections)[0]
+        for fig in figures
+        for ax in fig.axes
+        if ax.get_label() != "<colorbar>"
+    ]
+
+
+@pytest.mark.unit
+def test_signed_relevance_draws_zero_at_the_colormap_midpoint(monkeypatch):
+    # Min-max rescaling put white at (min + max) / 2 = 0.4 and drew 0.3 blue.
+    relevance = np.array([-0.2, 0.0, 0.3, 1.0], dtype=np.float32).reshape(1, 1, 4)
+    (scatter,) = _scatters(monkeypatch, np.zeros_like(relevance), relevance)
+    assert scatter.norm(0.0) == pytest.approx(0.5)
+    assert scatter.norm(scatter.get_array()[2]) > 0.5
+
+
+@pytest.mark.unit
+def test_given_limits_are_shared_and_skip_rescaling(monkeypatch):
+    weak = np.array([-0.1, 0.0, 0.2], dtype=np.float32).reshape(1, 1, 3)
+    strong = np.array([-2.0, 0.0, 3.0], dtype=np.float32).reshape(1, 1, 3)
+    for relevance in (weak, strong):
+        (scatter,) = _scatters(
+            monkeypatch, np.zeros_like(relevance), relevance, vmin=-3.0, vmax=3.0
+        )
+        assert scatter.get_clim() == (-3.0, 3.0)
+        np.testing.assert_array_equal(scatter.get_array(), relevance.ravel())
+
+
+@pytest.mark.unit
+def test_unsigned_relevance_is_plotted_on_zero_to_one(monkeypatch):
+    # Per-axes limits drew 0.2 white while the colourbar said white is 0.
+    relevance = np.array([0.2, 0.3, 0.5], dtype=np.float32).reshape(1, 1, 3)
+    (scatter,) = _scatters(monkeypatch, np.zeros_like(relevance), relevance)
+    assert scatter.get_clim() == (0.0, 1.0)
+    np.testing.assert_array_equal(scatter.get_array(), relevance.ravel())
+
+
+@pytest.mark.unit
+def test_unsigned_relevance_above_one_keeps_zero_white(monkeypatch):
+    # Min-max rescaling drew the smallest value, 0.5, as zero relevance.
+    relevance = np.array([0.5, 1.0, 2.0], dtype=np.float32).reshape(1, 1, 3)
+    (scatter,) = _scatters(monkeypatch, np.zeros_like(relevance), relevance)
+    np.testing.assert_allclose(scatter.get_array(), [0.25, 0.5, 1.0])
+
+
+@pytest.mark.unit
+def test_add_relevance_alone_centres_signed_relevance():
+    from matplotlib import pyplot as plt
+
+    from xai4tsc.utils.plot import add_relevance
+
+    relevance = np.array([-0.2, 0.0, 0.3, 1.0])
+    _, ax = plt.subplots()
+    add_relevance(ax, np.zeros(4), relevance, rel_type="points")
+    assert ax.collections[0].get_clim() == (-1.0, 1.0)
+
+
+@pytest.mark.unit
+def test_vmin_without_vmax_raises():
+    signal, relevance = _signal_relevance()
+    with pytest.raises(ValueError, match="together"):
+        plot_relevance(signal, relevance, vmin=-1.0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("rel_type", ["background", "intensity", "bar"])
+def test_given_limits_reach_every_style(monkeypatch, rel_type):
+    signal, relevance = _signal_relevance()
+    (artist,) = _scatters(
+        monkeypatch, signal, relevance, rel_type=rel_type, vmin=-2.0, vmax=2.0
+    )
+    assert artist.get_clim() == (-2.0, 2.0)
+
+
 # ── batch handling ───────────────────────────────────────────────────────────────
 
 

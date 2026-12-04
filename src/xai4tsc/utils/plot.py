@@ -8,9 +8,9 @@ import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.colors import LinearSegmentedColormap, Normalize
 
-from .utils import _check_option, rescale_array
+from .utils import _check_option
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,8 @@ def plot_relevance(
     graph_only: bool = False,
     save_path: Path | str | None = None,
     xlabel: str = "Time [ms]",
+    vmin: float | None = None,
+    vmax: float | None = None,
 ) -> Path | None:
     """
     Plot a 1-D signal with an overlaid relevance map.
@@ -88,9 +90,11 @@ def plot_relevance(
     linewidth : float
         Line width for the signal plot.
     threshold : float
-        Relevance values below this absolute magnitude are suppressed.
+        Relevance values below this absolute magnitude are suppressed, on the
+        plotted scale (see *vmin*).
     cmap_boost : float
-        Value added (with sign) to non-zero relevances before colourmap mapping.
+        Value added (with sign) to non-zero relevances before colourmap mapping,
+        on the plotted scale (see *vmin*).
     title : str, optional
         Figure title.
     colorbar : bool
@@ -103,6 +107,15 @@ def plot_relevance(
     xlabel : str
         Label for the x-axis (``"Time [ms]"`` by default; ``"Frequency"`` for
         frequency-domain plots).
+    vmin, vmax : float, optional
+        Fixed colour limits, given together. The relevance is then plotted
+        unscaled, so calls that pass the same limits (e.g. ``-m, m`` with ``m``
+        the largest absolute relevance over all of them) share one colour scale.
+        A negative *vmin* selects the diverging colourmap. Without them, signed
+        relevance is divided by its largest absolute value, so it spans
+        ``[-1, 1]`` with zero at the colourmap's midpoint, and unsigned relevance
+        is plotted on ``[0, 1]``, divided by its maximum when that exceeds 1;
+        *threshold* and *cmap_boost* apply to that scaled relevance.
 
     Returns
     -------
@@ -112,9 +125,12 @@ def plot_relevance(
     Raises
     ------
     ValueError
-        If *signal* and *relevance* differ in their number of dimensions.
+        If *signal* and *relevance* differ in their number of dimensions, or
+        only one of *vmin* and *vmax* is given.
     """
     _check_option("rel_type", rel_type, RelType)
+    if (vmin is None) != (vmax is None):
+        raise ValueError("vmin and vmax must be given together.")
     if rel_type_kwargs is None:
         rel_type_kwargs = {}
     if relevance is None:
@@ -138,15 +154,16 @@ def plot_relevance(
         signal = signal[np.newaxis, np.newaxis, ...]
         while len(relevance.shape) < 3:
             relevance = relevance[np.newaxis, ...]
+    signed = np.min(relevance) < 0 if vmin is None else vmin < 0
     # setup colormap
     if rel_type not in ["intensity"]:
-        if np.min(relevance) < 0:
+        if signed:
             cmap = "bwr"
         else:
             cmap = LinearSegmentedColormap.from_list(
                 "WhiteToRed", ["#ffffff", "#ff0000"], N=256
             )
-    elif np.min(relevance) < 0:
+    elif signed:
         cmap = LinearSegmentedColormap.from_list(
             "BlueToBlackToRed", ["#0000ff", "#000000", "#ff0000"], N=256
         )
@@ -154,9 +171,12 @@ def plot_relevance(
         cmap = LinearSegmentedColormap.from_list(
             "BlackToRed", ["#000000", "#ff0000"], N=256
         )
-    # check whether relevances are normalized
-    if relevance.max() > 1 or relevance.min() < 0:
-        relevance = rescale_array(relevance, 0, 1)
+    if vmin is None:
+        # Dividing (not min-max) keeps zero at the colourmap's zero colour.
+        vmin, vmax = (-1.0, 1.0) if signed else (0.0, 1.0)
+        peak = np.max(np.abs(relevance))
+        if signed or peak > 1:
+            relevance = relevance / peak
 
     # expects signal_time to be of shape (batch X channel X timepoints) = (BxCxT)
     batch_size = signal.shape[0]
@@ -203,6 +223,8 @@ def plot_relevance(
                 threshold,
                 cmap,
                 cmap_boost,
+                vmin=vmin,
+                vmax=vmax,
                 **rel_type_kwargs,
             )
             if channel == channels - 1:
@@ -214,7 +236,7 @@ def plot_relevance(
         if rel_type in ["graph"]:
             plt.legend()
         if colorbar and rel_type not in ["graph"]:
-            sm = plt.cm.ScalarMappable(cmap=cmap)
+            sm = plt.cm.ScalarMappable(norm=Normalize(vmin, vmax), cmap=cmap)
             sm.set_array([])  # required for older Matplotlib versions
             fig.colorbar(sm, ax=axes, label="Relevance", use_gridspec=False)
         if save_path is not None:
@@ -234,6 +256,8 @@ def add_relevance(
     threshold: float = 0.0,
     cmap: str = "bwr",
     cmap_boost: float = 0.0,
+    vmin: float | None = None,
+    vmax: float | None = None,
     **kwargs: object,
 ) -> Axes:
     """
@@ -256,6 +280,11 @@ def add_relevance(
         Matplotlib colourmap used for relevance colouring.
     cmap_boost : float
         Value added (with sign) to non-zero relevances before colour mapping.
+    vmin, vmax : float, optional
+        Colour limits for every colour-mapped style. ``None``: signed
+        relevance gets ``[-max|relevance|, max|relevance|]`` so zero is the
+        colourmap's midpoint; unsigned relevance gets its own minimum and
+        maximum for ``"points"`` and matplotlib's autoscaling otherwise.
     **kwargs
         Style overrides forwarded to the chosen visualisation type
         (e.g. ``point_size``, ``bar_height``, ``linewidth``).
@@ -266,6 +295,9 @@ def add_relevance(
         The modified axes.
     """
     _check_option("rel_type", rel_type, RelType)
+    if vmin is None and vmax is None and np.min(relevance) < 0:
+        vmax = float(np.max(np.abs(relevance)))
+        vmin = -vmax
     # relevance threshold & boost
     rel = np.where(
         np.abs(relevance) >= threshold,
@@ -288,6 +320,8 @@ def add_relevance(
             alpha=1,
             origin="lower",
             zorder=0,
+            vmin=vmin,
+            vmax=vmax,
         )
     elif rel_type == "intensity":
         t_len = signal.shape[-1]
@@ -334,6 +368,7 @@ def add_relevance(
         rel_plt = LineCollection(segments, cmap=cmap)
         # rel_plt.set_array(relevance[:-1])
         rel_plt.set_array(rel_for_segments)
+        rel_plt.set_clim(vmin, vmax)  # None leaves that limit autoscaled
         rel_plt.set_linewidth(kwargs.get("linewidth", 1.2))
         ax.add_collection(rel_plt)
         ax.autoscale()
@@ -357,6 +392,8 @@ def add_relevance(
             extent=[-0.5, signal.shape[-1] - 0.5, bar_y, bar_y + bar_h],
             cmap=cmap,
             alpha=1,
+            vmin=vmin,
+            vmax=vmax,
         )
     elif rel_type is None:
         return ax
@@ -373,8 +410,8 @@ def add_relevance(
             cmap=cmap,
             s=kwargs.get("point_size", 10),
             zorder=0,
-            vmin=np.min(relevance),
-            vmax=np.max(relevance),
+            vmin=np.min(relevance) if vmin is None else vmin,
+            vmax=np.max(relevance) if vmax is None else vmax,
         )
     return ax
 

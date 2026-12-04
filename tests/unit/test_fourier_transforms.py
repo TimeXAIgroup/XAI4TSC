@@ -7,6 +7,7 @@ import torch
 from xai4tsc import Domain, Explanation
 from xai4tsc.utils import (
     FourierTransform,
+    RFFTransform,
     STFTransform,
 )
 from xai4tsc.xai import ExplainerBase
@@ -114,3 +115,61 @@ def test_explanation_domain_defaults_are_time():
 @pytest.mark.unit
 def test_explainer_base_default_capability_is_time():
     assert ExplainerBase.explanation_domains == {Domain.TIME}
+
+
+# ── sampling rate: freqs / times ──────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_freqs_are_hz_with_a_rate_and_cycles_per_series_without():
+    t_len = 500
+    np.testing.assert_allclose(RFFTransform().freqs(t_len)[:3], [0.0, 1.0, 2.0])
+    np.testing.assert_allclose(RFFTransform(fs=100).freqs(t_len)[:3], [0, 0.2, 0.4])
+    # An STFT bin k is k * T / n_fft cycles per series, k * fs / n_fft Hz.
+    stft = STFTransform(n_fft=64, win_length=64)
+    assert stft.freqs(t_len)[1] == pytest.approx(t_len / 64)
+    assert stft.freqs(t_len, fs=128)[1] == pytest.approx(2.0)
+    assert FourierTransform(fs=8).freqs(8).tolist() == [0, 1, 2, 3, -4, -3, -2, -1]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "transform",
+    [FourierTransform(), RFFTransform(), STFTransform(n_fft=64, win_length=32)],
+)
+def test_freqs_and_times_label_every_coefficient(transform):
+    t_len = 250
+    coeffs = transform.forward(torch.randn(2, 1, t_len))
+    if isinstance(transform, STFTransform):
+        assert len(transform.freqs(t_len)) == coeffs.shape[-2]
+        assert len(transform.times(t_len)) == coeffs.shape[-1]
+    else:
+        assert len(transform.freqs(t_len)) == coeffs.shape[-1]
+
+
+@pytest.mark.unit
+def test_stft_times_are_frame_centres_in_seconds_with_a_rate():
+    stft = STFTransform(n_fft=64, win_length=64, hop_length=32)
+    np.testing.assert_allclose(stft.times(128)[:3], [0, 32, 64])
+    np.testing.assert_allclose(stft.times(128, fs=64)[:3], [0, 0.5, 1.0])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda fs: FourierTransform(fs=fs),
+        lambda fs: RFFTransform(fs=fs),
+        lambda fs: STFTransform(n_fft=32, win_length=32, fs=fs),
+    ],
+)
+def test_fs_leaves_the_coefficients_bit_identical(make):
+    x = torch.randn(2, 1, 128)
+    assert torch.equal(make(None).forward(x), make(250.0).forward(x))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fs", [0, -100])
+def test_a_non_positive_fs_raises(fs):
+    with pytest.raises(ValueError, match="positive sampling rate"):
+        RFFTransform(fs=fs)

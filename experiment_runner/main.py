@@ -267,7 +267,11 @@ def _run(config: dict, issues: ConfigIssues) -> int:
 
             if dataset.get("is_presplit"):
                 # Pre-split local data: load directly, skip split() and cache entirely
-                ds = LocalDataset(dataset["path"], name=dataset["dataset"])
+                ds = LocalDataset(
+                    dataset["path"],
+                    name=dataset["dataset"],
+                    sampling_rate=dataset.get("sampling_rate"),
+                )
                 splits, encoder = ds.load_saved_splits(
                     Path(dataset["path"]), encoder=label_encoder
                 )
@@ -310,12 +314,8 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                 (splits[2][0], splits[2][1]) if len(splits) > 2 else (None, None)
             )
             # Per-sample test metadata (ground-truth localization, when present)
-            # rides through to explanations for ground-truth metrics. Normalise to
-            # a position-indexable list of records (split() yields a list of dicts;
-            # load_saved_splits yields a DataFrame).
+            # rides through to explanations for ground-truth metrics.
             test_metadata = splits[1][2] if len(splits[1]) > 2 else None
-            if hasattr(test_metadata, "to_dict"):
-                test_metadata = test_metadata.to_dict("records")
 
             # The test-split size is the one thing config validation cannot know,
             # so the index bound is checked here: after the split, before any
@@ -503,6 +503,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                 metadata=test_metadata,
                                 explanation_dir=explanation_dir,
                                 data_domain=ds.data_domain,
+                                sampling_rate=ds.sampling_rate,
                                 batch_size=model_config["hyperparams"]["batch_size"],
                             )
 
@@ -1001,6 +1002,7 @@ def _build_dataset(dataset: dict, cache_dir: Path | None) -> DatasetBase:
             path,
             name=name,
             layout=dataset["layout"],
+            sampling_rate=dataset.get("sampling_rate"),
             **restriction,
         )
     return UcrUeaDataset(
@@ -1008,6 +1010,7 @@ def _build_dataset(dataset: dict, cache_dir: Path | None) -> DatasetBase:
         cache_dir=cache_dir,
         download=dataset["download"],
         pad_series=dataset["allow_padding"],
+        sampling_rate=dataset.get("sampling_rate"),
         **restriction,
     )
 

@@ -99,6 +99,10 @@ data_config:
     layout: "bct"           # axis order of a local array (ignored for UCR/UEA and synthetic):
                             #   "bct": keep as (B, C, T)
                             #   "btc": transpose from (B, T, C)
+    sampling_rate: null     # Hz, for UCR/UEA and local data (synthetic datasets set their own
+                            # under init_params). Labels plot axes in Hz and seconds, and
+                            # becomes the `fs` of every explainer transform that states none.
+                            # Never changes a number.
     download: true          # Download UCR dataset if not found locally
     path: null              # Local path; if set, LocalDataset is used instead of UcrUeaDataset
     is_presplit: false      # true = load directly via load_saved_splits(), bypass cache
@@ -427,6 +431,8 @@ explanation_config:
             n_fft: 64
             win_length: 64
             hop_length: 32
+                            # every transform also takes `fs` (Hz, default: the dataset's
+                            #   sampling_rate); it only labels plot axes
                             # init_params (defaults from FreqRISEExplainer):
                             #   masks_per_batch: 10        masks per forward pass
                             #   num_batches: 300           mask batches to average over

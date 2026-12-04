@@ -11,7 +11,7 @@ import pytest
 import torch
 from sklearn.preprocessing import LabelEncoder
 
-from xai4tsc.utils import FourierTransform, STFTransform
+from xai4tsc.utils import FourierTransform, RFFTransform, STFTransform
 from xai4tsc.utils.plot import (
     plot_perturbation_curve,
     plot_relevance,
@@ -19,6 +19,7 @@ from xai4tsc.utils.plot import (
     plot_relevance_tf,
 )
 from xai4tsc.xai import Domain
+from xai4tsc.xai import explain as xai_explain
 from xai4tsc.xai._types import Explanation
 from xai4tsc.xai.explain import plot_exp
 
@@ -198,3 +199,166 @@ def test_plot_exp_freq_without_transform_raises(tmp_path):
     )
     with pytest.raises(ValueError, match=r"without exp\.transform"):
         plot_exp(exp, save_path=tmp_path)
+
+
+# ── axis values: Hz and seconds ───────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_tf_plot_labels_its_ticks_with_the_given_freqs_and_times(monkeypatch):
+    from matplotlib import pyplot as plt
+
+    figures = []
+    monkeypatch.setattr(plt, "show", lambda: figures.append(plt.gcf()))
+    spec = np.random.default_rng(0).random((1, 1, 5, 4))
+    plot_relevance_tf(
+        spec,
+        spec,
+        freqs=np.arange(5) * 12.5,
+        times=np.arange(4) * 0.25,
+        xlabel="Time [s]",
+        ylabel="Frequency [Hz]",
+    )
+    ax = figures[0].axes[0]
+    assert ax.get_xlabel() == "Time [s]"
+    assert ax.get_ylabel().endswith("Frequency [Hz]")
+    assert ax.xaxis.get_major_formatter()(2, 0) == "0.5"
+    assert ax.yaxis.get_major_formatter()(2, 0) == "25"
+
+
+def _record_plotter(monkeypatch, name):
+    calls = []
+    monkeypatch.setattr(xai_explain, name, lambda *a, **kw: calls.append(kw))
+    return calls
+
+
+@pytest.mark.unit
+def test_plot_exp_takes_the_metadata_rate_over_the_transform_fs(monkeypatch, tmp_path):
+    calls = _record_plotter(monkeypatch, "plot_relevance_f")
+    data = np.random.default_rng(0).standard_normal((2, 1, 100)).astype(np.float32)
+    exp = _exp(Domain.FREQUENCY, np.zeros((2, 1, 51)), data, RFFTransform(fs=200))
+    exp.metadata = [{"sampling_rate": 50}, {}]
+    plot_exp(exp, save_path=tmp_path)
+    first, second = calls
+    assert first["freqs"][1] == pytest.approx(0.5)  # 50 Hz over 100 samples
+    assert second["freqs"][1] == pytest.approx(2.0)  # no row rate: the fs
+    assert first["xlabel"] == "Frequency [Hz]"
+
+
+@pytest.mark.unit
+def test_plot_exp_without_a_rate_labels_cycles_and_samples(monkeypatch, tmp_path):
+    calls = _record_plotter(monkeypatch, "plot_relevance_tf")
+    data = np.random.default_rng(0).standard_normal((1, 1, 64)).astype(np.float32)
+    stft = STFTransform(n_fft=16, win_length=16, hop_length=8)
+    shape = stft.forward(torch.as_tensor(data)).shape
+    exp = _exp(Domain.TIME_FREQUENCY, np.zeros(shape), data, stft)
+    plot_exp(exp, save_path=tmp_path)
+    (kwargs,) = calls
+    assert kwargs["ylabel"] == "Frequency [cycles per series]"
+    assert kwargs["xlabel"] == "Time [samples]"
+    assert kwargs["times"][1] == 8
+
+
+@pytest.mark.unit
+def test_plot_exp_time_axis_is_seconds_with_a_rate_and_samples_without(
+    monkeypatch, tmp_path
+):
+    calls = _record_plotter(monkeypatch, "plot_relevance")
+    data = np.zeros((2, 1, 50), dtype=np.float32)
+    exp = _exp(Domain.TIME, np.zeros_like(data), data, None)
+    exp.metadata = [{"sampling_rate": 25}, {}]
+    plot_exp(exp, save_path=tmp_path)
+    with_rate, without = calls
+    assert with_rate["xlabel"] == "Time [s]"
+    assert with_rate["x_values"][1] == pytest.approx(0.04)
+    assert without["xlabel"] == "Time [samples]"
+    assert "x_values" not in without
+
+
+@pytest.mark.unit
+def test_the_sampling_rate_argument_is_the_last_fallback(monkeypatch, tmp_path):
+    calls = _record_plotter(monkeypatch, "plot_relevance")
+    data = np.zeros((2, 1, 50), dtype=np.float32)
+    exp = _exp(Domain.TIME, np.zeros_like(data), data, None)
+    exp.metadata = [{"sampling_rate": 25}, {}]
+    plot_exp(exp, save_path=tmp_path, sampling_rate=10)
+    from_row, from_argument = calls
+    assert from_row["x_values"][1] == pytest.approx(0.04)
+    assert from_argument["x_values"][1] == pytest.approx(0.1)
+
+
+@pytest.mark.unit
+def test_a_non_positive_sampling_rate_argument_raises(tmp_path):
+    data = np.zeros((1, 1, 8), dtype=np.float32)
+    exp = _exp(Domain.TIME, np.zeros_like(data), data, None)
+    with pytest.raises(ValueError, match="sampling_rate must be a positive"):
+        plot_exp(exp, save_path=tmp_path, sampling_rate=0)
+
+
+# ── time-frequency sign and shared limits ─────────────────────────────────────
+
+
+def _tf_relevance_panel(monkeypatch, relevance, **kwargs):
+    from matplotlib import pyplot as plt
+
+    figures = []
+    monkeypatch.setattr(plt, "show", lambda: figures.append(plt.gcf()))
+    plot_relevance_tf(np.ones_like(relevance, dtype=float), relevance, **kwargs)
+    return figures[0].axes[1].images[0]  # both panels first, then the colour bars
+
+
+@pytest.mark.unit
+def test_tf_signed_relevance_keeps_its_sign_with_zero_white(monkeypatch):
+    relevance = np.array([[-0.2, 0.0], [0.3, 1.0]]).reshape(1, 1, 2, 2)
+    panel = _tf_relevance_panel(monkeypatch, relevance)
+    assert panel.get_cmap().name == "bwr"
+    assert panel.get_clim() == (-1.0, 1.0)
+    assert panel.get_array().min() == pytest.approx(-0.2)
+
+
+@pytest.mark.unit
+def test_tf_complex_relevance_is_its_magnitude_from_zero(monkeypatch):
+    relevance = np.array([[-3j, 0.0], [0.5, 4.0]]).reshape(1, 1, 2, 2)
+    panel = _tf_relevance_panel(monkeypatch, relevance)
+    assert panel.get_cmap().name == "Reds"
+    assert panel.get_clim() == (0.0, 4.0)
+
+
+@pytest.mark.unit
+def test_tf_given_limits_are_used(monkeypatch):
+    relevance = np.array([[0.1, 0.2], [0.3, 0.4]]).reshape(1, 1, 2, 2)
+    panel = _tf_relevance_panel(monkeypatch, relevance, vmin=-2.0, vmax=2.0)
+    assert panel.get_clim() == (-2.0, 2.0)
+    assert panel.get_cmap().name == "bwr"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("domain", "plotter"),
+    [(Domain.TIME, "plot_relevance"), (Domain.TIME_FREQUENCY, "plot_relevance_tf")],
+)
+def test_plot_exp_passes_the_limits_to_every_plot(
+    monkeypatch, tmp_path, domain, plotter
+):
+    calls = _record_plotter(monkeypatch, plotter)
+    data = np.zeros((2, 1, 64), dtype=np.float32)
+    stft = STFTransform(n_fft=16, win_length=16, hop_length=8)
+    transform = stft if domain == Domain.TIME_FREQUENCY else None
+    shape = stft.forward(torch.as_tensor(data)).shape if transform else data.shape
+    exp = _exp(domain, np.zeros(shape), data, transform)
+    plot_exp(exp, save_path=tmp_path, vmin=-3.0, vmax=3.0)
+    assert [(c["vmin"], c["vmax"]) for c in calls] == [(-3.0, 3.0)] * 2
+
+
+@pytest.mark.unit
+def test_generate_explanation_refuses_a_lone_vmin_before_explaining():
+    from xai4tsc.xai.explain import generate_explanation
+    from xai4tsc.xai.feature_attribution import IntegratedGradientsExplainer
+
+    with pytest.raises(ValueError, match="together"):
+        generate_explanation(
+            IntegratedGradientsExplainer(),
+            model=None,
+            data=np.zeros((1, 1, 4), dtype=np.float32),
+            vmin=-1.0,
+        )

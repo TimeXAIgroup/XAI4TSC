@@ -7,8 +7,10 @@ from typing import Literal
 import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.axis import Axis
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 from .utils import _check_option
 
@@ -53,6 +55,29 @@ def _sample_paths(
     return [out_dir / f"{stem}{i}{suffix}" for i in range(batch_size)]
 
 
+def _label_bins(axis: Axis, values: np.ndarray) -> None:
+    """
+    Label an axis drawn in bin positions with the value each bin stands for.
+
+    The data stays at positions ``0 .. n-1``, so every overlay style keeps its
+    geometry; only the tick labels change, at whole positions.
+
+    Parameters
+    ----------
+    axis : Axis
+        The x or y axis to label.
+    values : np.ndarray
+        Value of each bin, e.g. its frequency in Hz; need not be monotonic.
+    """
+
+    def label(position: float, _: int) -> str:
+        i = round(position)
+        return f"{values[i]:.4g}" if 0 <= i < len(values) else ""
+
+    axis.set_major_locator(MaxNLocator(integer=True))
+    axis.set_major_formatter(FuncFormatter(label))
+
+
 def plot_relevance(
     signal: np.ndarray,
     relevance: np.ndarray | None = None,
@@ -65,9 +90,10 @@ def plot_relevance(
     colorbar: bool = False,
     graph_only: bool = False,
     save_path: Path | str | None = None,
-    xlabel: str = "Time [ms]",
+    xlabel: str = "Time [samples]",
     vmin: float | None = None,
     vmax: float | None = None,
+    x_values: np.ndarray | None = None,
 ) -> Path | None:
     """
     Plot a 1-D signal with an overlaid relevance map.
@@ -105,7 +131,7 @@ def plot_relevance(
         File path to save the figure.  If ``None``, the figure is shown
         interactively.
     xlabel : str
-        Label for the x-axis (``"Time [ms]"`` by default; ``"Frequency"`` for
+        Label for the x-axis (``"Time [samples]"`` by default; ``"Frequency"`` for
         frequency-domain plots).
     vmin, vmax : float, optional
         Fixed colour limits, given together. The relevance is then plotted
@@ -116,6 +142,9 @@ def plot_relevance(
         ``[-1, 1]`` with zero at the colourmap's midpoint, and unsigned relevance
         is plotted on ``[0, 1]``, divided by its maximum when that exceeds 1;
         *threshold* and *cmap_boost* apply to that scaled relevance.
+    x_values : np.ndarray, optional
+        Value of each position on the x-axis, e.g. bin frequencies in Hz, used as
+        tick labels. ``None`` labels the positions themselves.
 
     Returns
     -------
@@ -227,6 +256,8 @@ def plot_relevance(
                 vmax=vmax,
                 **rel_type_kwargs,
             )
+            if x_values is not None:
+                _label_bins(axes[channel].xaxis, x_values)
             if channel == channels - 1:
                 axes[channel].set_xlabel(xlabel)
             # ax[channel].set_ylabel("Relative Amplitude")
@@ -421,6 +452,7 @@ def plot_relevance_f(
     relevance: np.ndarray | None = None,
     rel_type: RelType = "points",
     save_path: Path | str | None = None,
+    freqs: np.ndarray | None = None,
     **kwargs: object,
 ) -> Path | None:
     """
@@ -441,8 +473,12 @@ def plot_relevance_f(
         Visualisation style forwarded to :func:`plot_relevance`.
     save_path : Path or str, optional
         File path to save the figure; shown interactively if ``None``.
+    freqs : np.ndarray, optional
+        Frequency of each bin (e.g. from a transform's ``freqs``), used as tick
+        labels; ``None`` labels the bin index. State the unit with ``xlabel``.
     **kwargs : object
-        Extra keyword arguments forwarded to :func:`plot_relevance`.
+        Extra keyword arguments forwarded to :func:`plot_relevance`; ``xlabel``
+        defaults to ``"Frequency"``.
 
     Returns
     -------
@@ -457,8 +493,8 @@ def plot_relevance_f(
         relevance,
         rel_type=rel_type,
         save_path=save_path,
-        xlabel="Frequency",
-        **kwargs,
+        x_values=freqs,
+        **{"xlabel": "Frequency", **kwargs},
     )
 
 
@@ -469,6 +505,12 @@ def plot_relevance_tf(
     title: str | None = None,
     signal_cmap: str = "viridis",
     relevance_cmap: str = "Reds",
+    freqs: np.ndarray | None = None,
+    times: np.ndarray | None = None,
+    xlabel: str = "Time",
+    ylabel: str = "Frequency",
+    vmin: float | None = None,
+    vmax: float | None = None,
 ) -> Path | None:
     """
     Plot a time-frequency explanation as side-by-side spectrogram heatmaps.
@@ -478,12 +520,18 @@ def plot_relevance_tf(
     is the time-frequency counterpart of :func:`plot_relevance`; a spectrogram is
     2-D and cannot use the 1-D :func:`add_relevance` overlay styles.
 
+    Complex relevance (e.g. from the ``TimeFrequency`` wrapper) is drawn as its
+    magnitude. Real relevance keeps its sign: with a negative value it is drawn
+    with ``bwr`` on ``[-max|r|, max|r|]``, so zero is white; otherwise with
+    *relevance_cmap* on ``[0, max|r|]``. The limits span the whole call, so the
+    channels and samples of one call share them.
+
     Parameters
     ----------
     signal : np.ndarray
         Spectrograms of shape ``(B, C, n_freq, n_time)`` (possibly complex).
     relevance : np.ndarray
-        Relevance of shape ``(B, C, n_freq, n_time)`` (possibly complex).
+        Relevance of shape ``(B, C, n_freq, n_time)``, real or complex.
     save_path : Path or str, optional
         File path to save the figure (``.png`` if it has no suffix). With more
         than one sample a directory is created and per-sample files are written.
@@ -493,7 +541,18 @@ def plot_relevance_tf(
     signal_cmap : str
         Colourmap for the spectrogram panel.
     relevance_cmap : str
-        Colourmap for the relevance panel.
+        Colourmap for unsigned relevance; signed relevance uses ``bwr``.
+    freqs : np.ndarray, optional
+        Frequency of each row (e.g. ``STFTransform.freqs``), used as tick labels;
+        ``None`` labels the bin index.
+    times : np.ndarray, optional
+        Time of each frame (e.g. ``STFTransform.times``), used as tick labels;
+        ``None`` labels the frame index.
+    xlabel, ylabel : str
+        Axis labels; state the unit of *times* and *freqs* here.
+    vmin, vmax : float, optional
+        Fixed colour limits for the relevance panels, given together, so several
+        calls share one scale. A negative *vmin* selects ``bwr``.
 
     Returns
     -------
@@ -503,15 +562,25 @@ def plot_relevance_tf(
     Raises
     ------
     ValueError
-        If *signal* or *relevance* is not 4-D.
+        If *signal* or *relevance* is not 4-D, or only one of *vmin* and *vmax*
+        is given.
     """
+    if (vmin is None) != (vmax is None):
+        raise ValueError("vmin and vmax must be given together.")
     signal = np.abs(np.asarray(signal))
-    relevance = np.abs(np.asarray(relevance))
+    relevance = np.asarray(relevance)
+    if np.iscomplexobj(relevance):
+        relevance = np.abs(relevance)
     if signal.ndim != 4 or relevance.ndim != 4:
         raise ValueError(
             "plot_relevance_tf expects 4-D (B, C, n_freq, n_time) arrays, got "
             f"signal {signal.shape} and relevance {relevance.shape}."
         )
+    if vmin is None:
+        peak = float(np.max(np.abs(relevance)))
+        vmin, vmax = (-peak if np.min(relevance) < 0 else 0.0), peak
+    if vmin < 0:
+        relevance_cmap = "bwr"
 
     batch_size, channels = signal.shape[0], signal.shape[1]
 
@@ -529,16 +598,25 @@ def plot_relevance_tf(
         if title is not None:
             fig.suptitle(title)
         for channel in range(channels):
-            for col, (data, cmap, panel_title) in enumerate(
+            for col, (data, cmap, limits, panel_title) in enumerate(
                 (
-                    (signal[s_idx, channel], signal_cmap, "Spectrogram"),
-                    (relevance[s_idx, channel], relevance_cmap, "Relevance"),
+                    (signal[s_idx, channel], signal_cmap, {}, "Spectrogram"),
+                    (
+                        relevance[s_idx, channel],
+                        relevance_cmap,
+                        {"vmin": vmin, "vmax": vmax},
+                        "Relevance",
+                    ),
                 )
             ):
                 ax = axes[channel, col]
-                im = ax.imshow(data, aspect="auto", origin="lower", cmap=cmap)
-                ax.set_xlabel("Time")
-                ax.set_ylabel(f"Channel {channel + 1}\nFrequency")
+                im = ax.imshow(data, aspect="auto", origin="lower", cmap=cmap, **limits)
+                if times is not None:
+                    _label_bins(ax.xaxis, times)
+                if freqs is not None:
+                    _label_bins(ax.yaxis, freqs)
+                ax.set_xlabel(xlabel)
+                ax.set_ylabel(f"Channel {channel + 1}\n{ylabel}")
                 if channel == 0:
                     ax.set_title(panel_title)
                 fig.colorbar(im, ax=ax)

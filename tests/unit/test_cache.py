@@ -113,7 +113,10 @@ def test_predefined_splits_still_key_on_what_shapes_the_partition(override):
 
 @pytest.mark.unit
 def test_presentation_only_keys_keep_the_folder():
-    assert _folder_name(skip_models=True, download=False) == _folder_name()
+    assert (
+        _folder_name(skip_models=True, download=False, sampling_rate=100)
+        == _folder_name()
+    )
 
 
 # ── path in the key ──────────────────────────────────────────────────

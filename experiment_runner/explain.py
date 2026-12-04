@@ -214,6 +214,27 @@ def _build_from_entry(
     return build_explainer(name, params)
 
 
+def _fill_sampling_rate(explainer: ExplainerBase, rate: float | None) -> None:
+    """
+    Set the dataset's sampling rate on every transform the config gave none.
+
+    The explainer is built per dataset iteration, so its transforms are its own
+    and a rate set here cannot reach the next dataset.
+
+    Parameters
+    ----------
+    explainer : ExplainerBase
+        The explainer; a wrapper's ``base`` chain is walked as well.
+    rate : float or None
+        The dataset's sampling rate in Hz; ``None`` leaves everything as is.
+    """
+    while explainer is not None and rate is not None:
+        transform = getattr(explainer, "transform", None)
+        if transform is not None and transform.fs is None:
+            transform.fs = rate
+        explainer = getattr(explainer, "base", None)
+
+
 def _generate_explanation(
     model: ModelBase,
     data: np.ndarray,
@@ -231,6 +252,7 @@ def _generate_explanation(
     data_domain: str | Domain = "time",
     seed: int | None = None,
     batch_size: int | None = None,
+    sampling_rate: float | None = None,
 ) -> Explanation:
     """
     Runner wrapper: unpacks config dicts and delegates to generate_explanation().
@@ -266,9 +288,9 @@ def _generate_explanation(
         data array, used to resolve a ``background_data`` selector for explainers
         that need a background set (e.g. TSHAP).
     metadata : list, optional
-        Per-sample test-split metadata (ground-truth localization). When present,
-        the subset for the explained ``indices`` is attached to
-        ``explanation.metadata`` for ground-truth metrics (e.g. TimeFrequencyAUC).
+        Per-sample test-split metadata (ground-truth localization), passed to
+        :func:`~xai4tsc.xai.generate_explanation`, which attaches the explained
+        samples' rows to ``explanation.metadata``.
     explanation_dir : Path, optional
         Directory to write this explainer's artifacts into. The caller supplies it
         so that repeated entries for one method can be kept apart (see
@@ -283,6 +305,11 @@ def _generate_explanation(
     batch_size : int, optional
         Samples per forward pass when the model is queried for its predictions;
         the model entry's ``hyperparams.batch_size``.
+    sampling_rate : float, optional
+        The dataset's sampling rate in Hz, set as ``fs`` on the explainer's
+        transforms (and its wrapped base's) that the config gave none, and passed
+        to :func:`~xai4tsc.xai.generate_explanation` for the time axis of
+        explainers without a transform.
 
     Returns
     -------
@@ -305,6 +332,7 @@ def _generate_explanation(
     # Resolve runtime-only params into a copy; never mutate explainer_config.
     params = _inject_seed(dict(init) if isinstance(init, dict) else {}, seed)
     explainer = _build_from_entry(explainer_config["explainer"], params, splits)
+    _fill_sampling_rate(explainer, sampling_rate)
 
     if explanation_dir is None:
         base = save_path if save_path is not None else Path(config["results_rel_path"])
@@ -337,13 +365,10 @@ def _generate_explanation(
         data_domain=data_domain,
         threshold=explainer_config["threshold"],
         batch_size=batch_size,
+        metadata=metadata,
+        sampling_rate=sampling_rate,
         **selection,
     )
-    # Attach per-sample ground-truth metadata for the explained samples (aligned
-    # to explanation.indices) so ground-truth metrics (e.g. TimeFrequencyAUC) can
-    # read it via the evaluator's metadata injection.
-    if metadata is not None:
-        explanation.metadata = [metadata[int(i)] for i in explanation.indices]
 
     if explainer_config["save_exp_values"]:
         explanation_dir.mkdir(parents=True, exist_ok=True)

@@ -44,6 +44,7 @@ _PACKAGE_BACKED: dict[tuple[str, str], tuple[Callable, str]] = {
         "use_predefined_splits",
     ),
     ("data_config", "layout"): (LocalDataset.__init__, "layout"),
+    ("data_config", "sampling_rate"): (LocalDataset.__init__, "sampling_rate"),
     ("train_config", "hyperparams.epochs"): (ModelBase.train_model, "epochs"),
     ("train_config", "hyperparams.batch_size"): (ModelBase.train_model, "batch_size"),
     ("train_config", "hyperparams.learn_rate"): (ModelBase.train_model, "learn_rate"),

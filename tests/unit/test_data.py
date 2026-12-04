@@ -1421,3 +1421,9 @@ def test_an_encoding_that_says_nothing_about_classes_scopes_nothing():
 
     assert ds._classes_per_frequency(_Opaque()) == {}
     assert ds._classes_per_frequency(object()) == {}
+
+
+@pytest.mark.unit
+def test_a_non_positive_sampling_rate_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="sampling_rate must be a positive"):
+        LocalDataset(tmp_path, name="x", sampling_rate=0)

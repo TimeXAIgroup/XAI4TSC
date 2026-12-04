@@ -27,6 +27,7 @@ from ._ground_truth import (
     coefficient_mask,
     regions_for_class,
     regions_for_sample,
+    sampling_rates,
 )
 from .base import EvaluatorBase
 
@@ -142,6 +143,9 @@ class TimeFrequencyAUCEvaluator(EvaluatorBase):
         if self.abs_attribution:
             a = np.abs(a)
         signal_length = int(np.asarray(data).shape[-1])
+        # Rates only label plots, but a wrong fs is a config error worth seeing
+        # by someone who never plots, so the metric warns about it too.
+        sampling_rates(metadata, a.shape[0], getattr(transform, "fs", None))
 
         targets = explanation.explained_targets
         scores: list[float] = []

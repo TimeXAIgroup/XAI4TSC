@@ -32,8 +32,11 @@ chance however good the attribution is.
 
 from __future__ import annotations
 
+import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from numbers import Real
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -41,11 +44,14 @@ import numpy as np
 if TYPE_CHECKING:
     from ..utils.fourier_transforms import DomainTransform
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "GroundTruthRegion",
     "coefficient_mask",
     "regions_for_class",
     "regions_for_sample",
+    "sampling_rates",
     "time_mask",
 ]
 
@@ -402,6 +408,82 @@ def regions_for_sample(sample_meta: object) -> list[GroundTruthRegion]:
         "ground_truth should be a list of regions or a {class: [regions]} mapping, "
         f"got {type(gt).__name__}"
     )
+
+
+def sampling_rates(
+    metadata: Sequence | None, n_samples: int, fs: float | None
+) -> list[float | None]:
+    """
+    Return the sampling rate each sample's plot axes are labelled with.
+
+    Per sample, the rate its ground truth records wins: the metadata row's
+    ``sampling_rate``, else the one its regions carry. Then *fs*, the transform's
+    rate, else ``None`` (no rate known). *fs* never reaches a region without a rate:
+    those frequencies are cycles per series, and reading them as Hz would move the
+    ground-truth mask.
+
+    A rate only labels axes, so disagreements warn rather than raise, once per call
+    each: a sample whose row and regions record different rates (the row's wins),
+    and a recorded rate that differs from *fs* (the recorded one wins). Regions are
+    not parsed, only their ``sampling_rate`` read, and anything unreadable (a
+    ``ground_truth`` that is no list of regions, a rate that is no positive finite
+    number such as the ``NaN`` a DataFrame fills in) counts as no rate: malformed
+    metadata fails the ground-truth metrics, never the plots.
+
+    Parameters
+    ----------
+    metadata : sequence or None
+        Per-sample metadata rows aligned to the samples; may be shorter than
+        *n_samples* or ``None``.
+    n_samples : int
+        Number of samples to return a rate for.
+    fs : float or None
+        The transform's sampling rate in Hz.
+
+    Returns
+    -------
+    list of float or None
+        One rate in Hz per sample, ``None`` where none is known.
+    """
+    rates: list[float | None] = []
+    disagreeing: list[int] = []
+    differs_from_fs: set[float] = set()
+    for b in range(n_samples):
+        row = metadata[b] if metadata is not None and b < len(metadata) else None
+        row = row if isinstance(row, Mapping) else {}
+        gt = row.get("ground_truth")
+        groups = gt.values() if isinstance(gt, Mapping) else [gt]
+        regions = [r for rs in groups if isinstance(rs, list) for r in rs]
+        values = [
+            m.get("sampling_rate") for m in [row, *regions] if isinstance(m, Mapping)
+        ]
+        recorded = [
+            float(v)
+            for v in values
+            if isinstance(v, Real) and math.isfinite(v) and v > 0
+        ]
+        if len(set(recorded)) > 1:
+            disagreeing.append(b)
+        rate = recorded[0] if recorded else fs
+        if recorded and fs is not None and rate != fs:
+            differs_from_fs.add(rate)
+        rates.append(rate)
+    if disagreeing:
+        logger.warning(
+            "%d sample(s) record more than one sampling rate (first: sample %d); "
+            "a sample has one rate, so its metadata row's is used.",
+            len(disagreeing),
+            disagreeing[0],
+        )
+    if differs_from_fs:
+        logger.warning(
+            "The ground truth records a sampling rate of %s Hz but the transform's "
+            "fs is %s Hz; axes use the ground truth's. Check the transform's fs or "
+            "the dataset's sampling_rate.",
+            ", ".join(f"{r:g}" for r in sorted(differs_from_fs)),
+            f"{fs:g}",
+        )
+    return rates
 
 
 def _with_sampling_rate(

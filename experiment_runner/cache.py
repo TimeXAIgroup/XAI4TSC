@@ -78,13 +78,15 @@ _PRESENTATION_KEYS = frozenset(
     {
         "download",
         "is_presplit",
+        "sampling_rate",
         "skip_dataset",
         "skip_models",
         "skip_explainers",
         "skip_metrics",
     }
 )
-"""Dataset-entry keys that never change the stored arrays."""
+"""Dataset-entry keys that never change the stored arrays (``sampling_rate`` only
+labels plot axes)."""
 
 
 def split_cache_params(dataset: dict, split_seed: int) -> dict:

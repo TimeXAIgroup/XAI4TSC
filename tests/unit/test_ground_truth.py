@@ -11,6 +11,7 @@ from xai4tsc.evaluation._ground_truth import (
     coefficient_mask,
     regions_for_class,
     regions_for_sample,
+    sampling_rates,
     time_mask,
 )
 from xai4tsc.utils import STFTransform
@@ -834,3 +835,77 @@ def test_no_warning_for_univariate_data(localisation_setup, caplog):
         _batch(exp)
 
     assert "unioned across" not in caplog.text
+
+
+# ── sampling rates for plot axes ──────────────────────────────────────────────
+
+
+def _row(rate=None, region_rate=None, freq=7):
+    region = {"pos": 0, "len": 10, "freq": freq}
+    if region_rate is not None:
+        region["sampling_rate"] = region_rate
+    row = {"ground_truth": [region]}
+    if rate is not None:
+        row["sampling_rate"] = rate
+    return row
+
+
+@pytest.mark.unit
+def test_the_recorded_rate_wins_over_the_transform_fs_and_warns(caplog):
+    with caplog.at_level("WARNING"):
+        rates = sampling_rates([_row(rate=100), _row()], 3, fs=250)
+    # Without a recorded rate (and without a row) the transform's fs labels it.
+    assert rates == [100.0, 250, 250]
+    assert "100 Hz but the transform's fs is 250 Hz" in caplog.text
+
+
+@pytest.mark.unit
+def test_a_region_rate_counts_when_the_row_has_none():
+    assert sampling_rates([_row(region_rate=50)], 1, fs=None) == [50.0]
+
+
+@pytest.mark.unit
+def test_a_sample_with_two_rates_warns_and_keeps_the_rows(caplog):
+    with caplog.at_level("WARNING"):
+        rates = sampling_rates([_row(rate=100, region_rate=50)], 1, fs=None)
+    assert rates == [100.0]
+    assert "more than one sampling rate" in caplog.text
+
+
+@pytest.mark.unit
+def test_no_rate_anywhere_is_none(caplog):
+    with caplog.at_level("WARNING"):
+        assert sampling_rates(None, 2, fs=None) == [None, None]
+        assert sampling_rates([_row(rate=100)], 1, fs=100) == [100.0]
+    assert not caplog.text
+
+
+@pytest.mark.unit
+def test_the_transform_fs_never_reaches_the_mask():
+    # A region without a rate is in cycles per series; reading it as Hz with the
+    # transform's fs would move the mask.
+    regions = regions_for_sample(_row())
+    plain = STFTransform(n_fft=32, win_length=32, hop_length=16)
+    with_fs = STFTransform(n_fft=32, win_length=32, hop_length=16, fs=250)
+    shape = (1, 17, 1 + 128 // 16)
+    np.testing.assert_array_equal(
+        coefficient_mask(regions, shape, 128, plain),
+        coefficient_mask(regions, shape, 128, with_fs),
+    )
+
+
+@pytest.mark.unit
+def test_a_malformed_region_does_not_stop_the_rate_lookup():
+    # A misspelled key raises in the metrics (where it belongs), not in plotting.
+    row = {"ground_truth": {0: [{"pos": 0, "lne": 5, "sampling_rate": 40}]}}
+    with pytest.raises(ValueError):
+        regions_for_sample(row)
+    assert sampling_rates([row], 1, fs=None) == [40.0]
+
+
+@pytest.mark.unit
+def test_unreadable_metadata_counts_as_no_rate():
+    # A boolean ground-truth flag, and the NaN a DataFrame fills into rows that
+    # record no rate, must not stop the plots.
+    rows = [{"ground_truth": True}, {"ground_truth": [], "sampling_rate": float("nan")}]
+    assert sampling_rates(rows, 2, fs=None) == [None, None]

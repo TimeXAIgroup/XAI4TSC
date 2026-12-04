@@ -512,3 +512,65 @@ def test_predicted_targets_are_queried_in_batches(monkeypatch, per_output):
         np.testing.assert_array_equal(
             batched.explained_targets, one_pass.explained_targets
         )
+
+
+# ── metadata ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_metadata_rows_of_the_explained_samples_are_handed_on(monkeypatch):
+    recorded = {}
+
+    def _recorder(**kwargs):
+        recorded.update(kwargs)
+
+    monkeypatch.setattr(xai_explain, "_get_explanation", _recorder)
+    generate_explanation(
+        explainer=IntegratedGradientsExplainer(),
+        model=_DummyModel(),
+        data=np.zeros((3, 1, 4), dtype=np.float32),
+        labels=np.arange(3),
+        indices=[2, 0],
+        metadata=[{"id": 0}, {"id": 1}, {"id": 2}],
+    )
+    assert recorded["metadata"] == [{"id": 2}, {"id": 0}]
+
+
+@pytest.mark.unit
+def test_metadata_is_on_the_explanation_before_it_is_plotted(monkeypatch, tmp_path):
+    explainer, _ = _recording_explainer(monkeypatch)
+    seen = []
+    monkeypatch.setattr(
+        xai_explain, "plot_exp", lambda exp, **kwargs: seen.append(exp.metadata)
+    )
+    _get_explanation(
+        explainer=explainer,
+        model=_FixedProbs([[2.0, -2.0, 0.0]]),
+        data=np.zeros((1, 1, 4), dtype=np.float32),
+        labels=np.array([0]),
+        encoder=_StubEncoder(3),
+        targets="label",
+        save_path=tmp_path,
+        metadata=[{"sampling_rate": 100}],
+    )
+    assert seen == [[{"sampling_rate": 100}]]
+
+
+@pytest.mark.unit
+def test_dataframe_metadata_is_read_by_row(monkeypatch):
+    # load_saved_splits() returns metadata as a DataFrame, where [i] is a column.
+    import pandas as pd
+
+    recorded = {}
+    monkeypatch.setattr(
+        xai_explain, "_get_explanation", lambda **kwargs: recorded.update(kwargs)
+    )
+    generate_explanation(
+        explainer=IntegratedGradientsExplainer(),
+        model=_DummyModel(),
+        data=np.zeros((3, 1, 4), dtype=np.float32),
+        labels=np.arange(3),
+        indices=[2],
+        metadata=pd.DataFrame({"id": [0, 1, 2]}),
+    )
+    assert recorded["metadata"] == [{"id": 2}]

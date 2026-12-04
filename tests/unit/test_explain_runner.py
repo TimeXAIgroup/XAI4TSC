@@ -405,3 +405,30 @@ def test_build_transform_dotted_path_to_a_non_transform_is_never_called(monkeypa
     with pytest.raises(ValueError, match="DomainTransform"):
         build_transform({"name": "os.getcwd", "params": {}})
     assert calls == []
+
+
+# ── sampling rate from the dataset ────────────────────────────────────────────
+
+
+@pytest.mark.unit
+def test_the_dataset_rate_fills_transforms_without_one_down_the_base_chain():
+    # No built-in wrapper takes a transform-carrying base, so stand-ins show the
+    # walk; an external wrapper may.
+    from types import SimpleNamespace
+
+    inner = SimpleNamespace(transform=RFFTransform(), base=None)
+    outer = SimpleNamespace(transform=None, base=inner)
+    runner_explain._fill_sampling_rate(outer, 100.0)
+    assert inner.transform.fs == 100.0
+
+
+@pytest.mark.unit
+def test_a_configured_fs_is_kept_and_no_rate_changes_nothing():
+    explainer = FrequencyExplainer(
+        base=IntegratedGradientsExplainer(), transform=FourierTransform(fs=250)
+    )
+    runner_explain._fill_sampling_rate(explainer, 100.0)
+    assert explainer.transform.fs == 250
+    plain = FrequencyExplainer(base=IntegratedGradientsExplainer())
+    runner_explain._fill_sampling_rate(plain, None)
+    assert plain.transform.fs is None

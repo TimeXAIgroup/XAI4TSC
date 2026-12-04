@@ -11,6 +11,7 @@ import torch
 from .._random import DEFAULT_SEED, resolve_rng
 from ..data.base import class_names
 from ..models.base import ModelBase, predict_probs
+from ..utils.fourier_transforms import _check_fs
 from ..utils.plot import (
     RelType,
     plot_relevance,
@@ -123,6 +124,10 @@ def generate_explanation(
     data_domain: str | Domain = Domain.TIME,
     threshold: float = 0.5,
     batch_size: int | None = None,
+    metadata: Sequence | None = None,
+    sampling_rate: float | None = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
 ) -> Explanation:
     """
     Generate an explanation for the given indices or for random samples.
@@ -191,6 +196,15 @@ def generate_explanation(
         (``"time"`` by default; see :attr:`xai4tsc.data.DatasetBase.data_domain`).
         A plain attributor explains in this domain; a domain-changing explainer is
         refused on data it cannot transform from.
+    metadata : sequence or pandas.DataFrame, optional
+        Per-sample metadata rows aligned to *data*. The rows of the explained
+        samples become :attr:`Explanation.metadata`, which the ground-truth
+        metrics score against and the plots take each sample's sampling rate from.
+    sampling_rate : float, optional
+        Sampling rate in Hz of *data*, for the plot axes when neither the metadata
+        nor the explainer's transform records one (see :func:`plot_exp`).
+    vmin, vmax : float, optional
+        Fixed colour limits for the plots, given together (see :func:`plot_exp`).
 
     Returns
     -------
@@ -211,8 +225,15 @@ def generate_explanation(
             f"IntegratedGradientsExplainer(), got {explainer!r}."
         )
     _check_option("targets", targets, Targets)
+    if (vmin is None) != (vmax is None):
+        # Checked here too, so a typo fails before the attribution is computed.
+        raise ValueError("vmin and vmax must be given together.")
     if isinstance(visualization_type, str):
         visualization_type = [visualization_type]
+    if hasattr(metadata, "to_dict"):
+        # load_saved_splits() hands metadata over as a DataFrame, where [i] would
+        # look up a column.
+        metadata = metadata.to_dict("records")
     for vtype in visualization_type:
         _check_option("visualization_type", vtype, RelType)
     prng = resolve_rng(DEFAULT_SEED, prng)
@@ -264,6 +285,10 @@ def generate_explanation(
         data_domain=data_domain,
         threshold=threshold,
         batch_size=batch_size,
+        metadata=None if metadata is None else [metadata[int(i)] for i in indices],
+        sampling_rate=sampling_rate,
+        vmin=vmin,
+        vmax=vmax,
     )
     return explanation
 
@@ -323,6 +348,10 @@ def _get_explanation(
     data_domain: str | Domain = Domain.TIME,
     threshold: float = 0.5,
     batch_size: int | None = None,
+    metadata: list | None = None,
+    sampling_rate: float | None = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
 ) -> Explanation:
     """
     Use the supplied parameters to explain the given samples.
@@ -374,6 +403,13 @@ def _get_explanation(
     batch_size : int, optional
         Samples per forward pass when the model is queried for its predictions,
         ``None`` for one pass.
+    metadata : list, optional
+        Metadata rows aligned to *data*, set as :attr:`Explanation.metadata`
+        before plotting.
+    sampling_rate : float, optional
+        Fallback sampling rate in Hz for the plot axes (see :func:`plot_exp`).
+    vmin, vmax : float, optional
+        Fixed colour limits for the plots (see :func:`plot_exp`).
 
     Returns
     -------
@@ -479,9 +515,18 @@ def _get_explanation(
         )
         exp.explained_targets = np.asarray(method_targets, dtype=int)
 
+    exp.metadata = metadata
+
     # Save results as specified
     if save_path is not None:
-        plot_exp(exp, save_path=save_path, visualization_type=visualization_type)
+        plot_exp(
+            exp,
+            save_path=save_path,
+            visualization_type=visualization_type,
+            sampling_rate=sampling_rate,
+            vmin=vmin,
+            vmax=vmax,
+        )
     return exp
 
 
@@ -495,11 +540,54 @@ def _class_label(names: list[str], index: int) -> str:
     return names[index] if 0 <= index < len(names) else str(index)
 
 
+def _grid_labels(exp: Explanation, signal_length: int, fs: float | None) -> dict:
+    """
+    Return the tick values and axis labels for one sample's plot.
+
+    Parameters
+    ----------
+    exp : Explanation
+        The explanation; a frequency or time-frequency one needs its transform.
+    signal_length : int
+        Length ``T`` of the time-domain series.
+    fs : float or None
+        The sample's sampling rate in Hz, or ``None`` when unknown.
+
+    Returns
+    -------
+    dict
+        Keyword arguments for :func:`~xai4tsc.utils.plot.plot_relevance`,
+        :func:`~xai4tsc.utils.plot.plot_relevance_f` or
+        :func:`~xai4tsc.utils.plot.plot_relevance_tf`; empty when the transform
+        does not describe its grid, which leaves the axes in bin indices.
+    """
+    if exp.explanation_domain == Domain.TIME:
+        if fs is None:
+            return {"xlabel": "Time [samples]"}
+        return {"x_values": np.arange(signal_length) / fs, "xlabel": "Time [s]"}
+    try:
+        freqs = exp.transform.freqs(signal_length, fs)
+    except NotImplementedError:
+        return {}
+    unit = "Hz" if fs is not None else "cycles per series"
+    if exp.explanation_domain == Domain.FREQUENCY:
+        return {"freqs": freqs, "xlabel": f"Frequency [{unit}]"}
+    labels = {"freqs": freqs, "ylabel": f"Frequency [{unit}]"}
+    times = getattr(exp.transform, "times", None)
+    if times is not None:
+        labels["times"] = times(signal_length, fs)
+        labels["xlabel"] = "Time [s]" if fs is not None else "Time [samples]"
+    return labels
+
+
 def plot_exp(
     exp: Explanation,
     norm: bool = True,
     save_path: Path | str | None = None,
     visualization_type: Sequence[str] = ("points",),
+    sampling_rate: float | None = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
 ) -> None:
     """
     Render and save relevance plots for every sample in *exp*.
@@ -519,7 +607,11 @@ def plot_exp(
     time-frequency explanations use :func:`~xai4tsc.utils.plot.plot_relevance_f`
     and :func:`~xai4tsc.utils.plot.plot_relevance_tf` respectively. Frequency and
     time-frequency explanations plot against the transformed signal, derived on
-    demand via ``exp.transform``.
+    demand via ``exp.transform``. Axes are in seconds and Hz when a sampling rate
+    is known: the one the sample's metadata records, else the transform's ``fs``,
+    else *sampling_rate* (see
+    :func:`~xai4tsc.evaluation._ground_truth.sampling_rates`); otherwise in samples
+    and cycles per series.
 
     Parameters
     ----------
@@ -535,12 +627,22 @@ def plot_exp(
         Overlay styles for time / frequency plots: any of ``"points"`` (default),
         ``"background"``, ``"intensity"``, ``"graph"``, or ``"bar"``. Ignored for
         time-frequency, which renders a single fixed heatmap view.
+    sampling_rate : float, optional
+        Sampling rate in Hz of the data, used when neither the metadata nor the
+        transform records one. Without any rate the time axis is in samples.
+    vmin, vmax : float, optional
+        Fixed colour limits, given together, passed to every plot so samples,
+        classes and explanations drawn with the same limits share one colour
+        scale (e.g. ``-m, m`` with ``m`` the largest absolute relevance of all of
+        them). Without them each plot scales on its own.
 
     Raises
     ------
     ValueError
         If *exp* is a frequency / time-frequency explanation but carries no
-        ``exp.transform`` to derive the transformed signal from.
+        ``exp.transform`` to derive the transformed signal from, or
+        *sampling_rate* is not positive, or only one of *vmin* and *vmax* is
+        given.
     """
     save_path = Path(save_path) if isinstance(save_path, str) else save_path
     save_path.mkdir(parents=True, exist_ok=True)
@@ -562,6 +664,17 @@ def plot_exp(
         )
     else:
         signal = exp.data
+
+    signal_length = exp.data.shape[-1]
+    # Imported here: the evaluation package imports this one.
+    from ..evaluation._ground_truth import sampling_rates
+
+    _check_fs(sampling_rate, "sampling_rate")
+    limits = {"vmin": vmin, "vmax": vmax}
+    fs = exp.transform.fs if exp.transform is not None else None
+    rates = sampling_rates(
+        exp.metadata, exp.data.shape[0], fs if fs is not None else sampling_rate
+    )
 
     multi_target = is_multi_target(exp)
     names = class_names(exp.encoder)
@@ -598,6 +711,7 @@ def plot_exp(
                 )
             ]
 
+        axes = _grid_labels(exp, signal_length, rates[sample_ind])
         for label, relevance_i in items:
             # The label reaches the filesystem, and a class name may come from
             # an encoder's `classes` argument, so a '/' in it would write into
@@ -609,7 +723,9 @@ def plot_exp(
             if exp.explanation_domain == Domain.TIME_FREQUENCY:
                 # Time-frequency renders a single fixed heatmap view (no rel_type).
                 fig_path = Path(f"{base}_timefrequency.png")
-                plot_relevance_tf(signal_i, relevance_i, save_path=fig_path)
+                plot_relevance_tf(
+                    signal_i, relevance_i, save_path=fig_path, **limits, **axes
+                )
             else:
                 plotter = (
                     plot_relevance
@@ -619,7 +735,14 @@ def plot_exp(
                 infix = "" if exp.explanation_domain == Domain.TIME else "_frequency"
                 for vtype in visualization_type:
                     fig_path = Path(f"{base}{infix}_{vtype}.png")
-                    plotter(signal_i, relevance_i, rel_type=vtype, save_path=fig_path)
+                    plotter(
+                        signal_i,
+                        relevance_i,
+                        rel_type=vtype,
+                        save_path=fig_path,
+                        **limits,
+                        **axes,
+                    )
 
             logger.info(
                 "Saved %s explanation for sample with index %s to:\n%s",

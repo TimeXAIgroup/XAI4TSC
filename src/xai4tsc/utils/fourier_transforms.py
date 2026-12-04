@@ -15,6 +15,7 @@ has historically produced inconsistent results, so this module standardises on
 
 from abc import ABC, abstractmethod
 
+import numpy as np
 import torch
 from scipy.signal import get_window
 
@@ -51,6 +52,32 @@ def _get_window(
     return torch.as_tensor(win, dtype=torch.float32, device=device)
 
 
+def _check_fs(fs: float | None, name: str = "fs") -> float | None:
+    """
+    Validate a sampling rate, returning it unchanged.
+
+    Parameters
+    ----------
+    fs : float or None
+        Sampling rate in Hz, or ``None`` when it is unknown.
+    name : str
+        Parameter name the error message uses.
+
+    Returns
+    -------
+    float or None
+        *fs*.
+
+    Raises
+    ------
+    ValueError
+        If *fs* is not positive.
+    """
+    if fs is not None and not fs > 0:
+        raise ValueError(f"{name} must be a positive sampling rate in Hz, got {fs!r}.")
+    return fs
+
+
 class DomainTransform(ABC):
     """
     Abstract base for invertible time-domain ↔ target-domain transforms.
@@ -58,7 +85,45 @@ class DomainTransform(ABC):
     Subclasses implement :meth:`forward` (to the target domain) and
     :meth:`inverse` (back to the time domain). Instances are stateful and may
     cache setup between calls; build once and reuse.
+
+    :attr:`fs` and :meth:`freqs` only label the coefficient grid: no forward,
+    inverse or ground-truth mask reads them, so setting a rate never changes a
+    number.
     """
+
+    fs: float | None = None
+    """Sampling rate in Hz of the time-domain signal; ``None`` when unknown."""
+
+    def freqs(self, signal_length: int, fs: float | None = None) -> np.ndarray:
+        """
+        Return the frequency of each coefficient bin.
+
+        Parameters
+        ----------
+        signal_length : int
+            Length ``T`` of the time-domain series.
+        fs : float, optional
+            Sampling rate in Hz to use instead of :attr:`fs`.
+
+        Returns
+        -------
+        np.ndarray
+            One frequency per bin: in Hz when a rate is known, else in cycles per
+            series.
+
+        Raises
+        ------
+        NotImplementedError
+            If the transform does not describe its coefficient grid.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not describe its coefficient grid."
+        )
+
+    def _rate(self, signal_length: int, fs: float | None) -> float:
+        """Return the rate *fs* or :attr:`fs` names, else the series length."""
+        fs = _check_fs(fs) if fs is not None else self.fs
+        return float(signal_length) if fs is None else float(fs)
 
     @abstractmethod
     def forward(self, x: torch.Tensor, **kwargs: object) -> torch.Tensor:
@@ -75,7 +140,34 @@ class FourierTransform(DomainTransform):
 
     Wraps :func:`torch.fft.fft` / :func:`torch.fft.ifft` (full complex FFT) on
     the last axis.
+
+    Parameters
+    ----------
+    fs : float, optional
+        Sampling rate in Hz, for :meth:`freqs` only.
     """
+
+    def __init__(self, fs: float | None = None) -> None:
+        self.fs = _check_fs(fs)
+
+    def freqs(self, signal_length: int, fs: float | None = None) -> np.ndarray:
+        """
+        Return the frequency of each bin, negative ones included.
+
+        Parameters
+        ----------
+        signal_length : int
+            Length ``T`` of the time-domain series.
+        fs : float, optional
+            Sampling rate in Hz to use instead of :attr:`fs`.
+
+        Returns
+        -------
+        np.ndarray
+            ``T`` frequencies in :func:`numpy.fft.fftfreq` order: Hz with a rate,
+            else cycles per series.
+        """
+        return np.fft.fftfreq(signal_length, 1 / self._rate(signal_length, fs))
 
     def forward(self, x: torch.Tensor, **kwargs: object) -> torch.Tensor:
         """
@@ -140,10 +232,32 @@ class RFFTransform(DomainTransform):
     n : int, optional
         Signal length for the inverse. If ``None`` it is captured on the first
         :meth:`forward` call.
+    fs : float, optional
+        Sampling rate in Hz, for :meth:`freqs` only.
     """
 
-    def __init__(self, n: int | None = None) -> None:
+    def __init__(self, n: int | None = None, fs: float | None = None) -> None:
         self.n = n
+        self.fs = _check_fs(fs)
+
+    def freqs(self, signal_length: int, fs: float | None = None) -> np.ndarray:
+        """
+        Return the frequency of each one-sided bin.
+
+        Parameters
+        ----------
+        signal_length : int
+            Length ``T`` of the time-domain series.
+        fs : float, optional
+            Sampling rate in Hz to use instead of :attr:`fs`.
+
+        Returns
+        -------
+        np.ndarray
+            ``T // 2 + 1`` frequencies: Hz with a rate, else cycles per series
+            (bin ``k`` is ``k``).
+        """
+        return np.fft.rfftfreq(signal_length, 1 / self._rate(signal_length, fs))
 
     def forward(self, x: torch.Tensor, **kwargs: object) -> torch.Tensor:
         """
@@ -216,6 +330,8 @@ class STFTransform(DomainTransform):
     window : str
         Any :func:`scipy.signal.get_window` name, built symmetric (see
         :func:`_get_window`). Default ``"hann"``.
+    fs : float, optional
+        Sampling rate in Hz, for :meth:`freqs` and :meth:`times` only.
     """
 
     def __init__(
@@ -224,7 +340,9 @@ class STFTransform(DomainTransform):
         win_length: int,
         hop_length: int | None = None,
         window: str = "hann",
+        fs: float | None = None,
     ) -> None:
+        self.fs = _check_fs(fs)
         self.n_fft = n_fft
         self.win_length = win_length
         self.hop_length = hop_length if hop_length is not None else int(win_length // 2)
@@ -232,6 +350,46 @@ class STFTransform(DomainTransform):
         # Recorded on forward() so inverse() can reconstruct the exact original
         # length (istft otherwise returns a frame-derived length that may differ).
         self.signal_length: int | None = None
+
+    def freqs(self, signal_length: int, fs: float | None = None) -> np.ndarray:
+        """
+        Return the frequency of each one-sided STFT bin.
+
+        Parameters
+        ----------
+        signal_length : int
+            Length ``T`` of the time-domain series.
+        fs : float, optional
+            Sampling rate in Hz to use instead of :attr:`fs`.
+
+        Returns
+        -------
+        np.ndarray
+            ``n_fft // 2 + 1`` frequencies: Hz with a rate, else cycles per series
+            (bin ``k`` is ``k * T / n_fft``).
+        """
+        return np.fft.rfftfreq(self.n_fft, 1 / self._rate(signal_length, fs))
+
+    def times(self, signal_length: int, fs: float | None = None) -> np.ndarray:
+        """
+        Return the centre of each STFT frame.
+
+        Parameters
+        ----------
+        signal_length : int
+            Length ``T`` of the time-domain series.
+        fs : float, optional
+            Sampling rate in Hz to use instead of :attr:`fs`.
+
+        Returns
+        -------
+        np.ndarray
+            ``1 + T // hop_length`` frame centres (``torch.stft`` pads with
+            ``center=True``): seconds with a rate, else samples.
+        """
+        fs = _check_fs(fs) if fs is not None else self.fs
+        centres = np.arange(1 + signal_length // self.hop_length) * self.hop_length
+        return centres / fs if fs is not None else centres.astype(float)
 
     def forward(
         self,

@@ -12,6 +12,7 @@ from sktime.datasets import load_UCR_UEA_dataset
 
 from .._domains import Domain
 from .._random import DEFAULT_SEED, resolve_rng
+from ..utils.fourier_transforms import _check_fs
 from ..utils.utils import _check_option
 from .base import (
     DatasetBase,
@@ -84,6 +85,7 @@ class UcrUeaDataset(DatasetBase):
         sample_strategy: SampleStrategy = "random",
         max_series_length: int | None = None,
         series_position: SeriesPosition = "first",
+        sampling_rate: float | None = None,
     ) -> None:
         """
         Instantiate a UCR/UEA dataset.
@@ -117,6 +119,9 @@ class UcrUeaDataset(DatasetBase):
             padding for variable-length datasets.
         series_position : str
             Which end to retain: ``"first"`` or ``"last"``.
+        sampling_rate : float, optional
+            Sampling rate in Hz; the archive does not record one. See
+            :attr:`DatasetBase.sampling_rate`.
         """
         super().__init__(
             max_samples=max_samples,
@@ -124,6 +129,7 @@ class UcrUeaDataset(DatasetBase):
             max_series_length=max_series_length,
             series_position=series_position,
         )
+        self.sampling_rate = _check_fs(sampling_rate, "sampling_rate")
         self.name = name
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
         self.download = download
@@ -396,6 +402,7 @@ class LocalDataset(DatasetBase):
         sample_strategy: SampleStrategy = "random",
         max_series_length: int | None = None,
         series_position: SeriesPosition = "first",
+        sampling_rate: float | None = None,
     ) -> None:
         """
         Instantiate a local dataset.
@@ -425,6 +432,9 @@ class LocalDataset(DatasetBase):
             Truncate series to at most this many timesteps.
         series_position : str
             Which end to retain: ``"first"`` or ``"last"``.
+        sampling_rate : float, optional
+            Sampling rate in Hz of the stored series. See
+            :attr:`DatasetBase.sampling_rate`.
         """
         super().__init__(
             max_samples=max_samples,
@@ -434,6 +444,7 @@ class LocalDataset(DatasetBase):
         )
         self.path = Path(path)
         self.name = name
+        self.sampling_rate = _check_fs(sampling_rate, "sampling_rate")
         self.layout = _check_option("layout", layout, Layout)
         self.data_domain = Domain(data_domain)
 

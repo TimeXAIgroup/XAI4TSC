@@ -529,3 +529,27 @@ def test_config_accepts_an_attribution_only_metric_on_a_frequency_explainer():
     from experiment_runner.config import config_sanity_check
 
     assert config_sanity_check(_cfg("FreqRISE", "Complexity"))
+
+
+@pytest.mark.unit
+def test_tfauc_warns_on_a_rate_mismatch_and_scores_the_same(caplog):
+    t_len, n = 64, 2
+    data = np.random.default_rng(4).standard_normal((n, 1, t_len)).astype(np.float32)
+    a = np.random.default_rng(5).random((n, 1, t_len // 2 + 1)).astype(np.float32)
+    meta = [{**row, "sampling_rate": 64} for row in _gt_meta(n, freq=11)]
+
+    def score(fs):
+        rfft = RFFTransform(fs=fs)
+        rfft.forward(torch.as_tensor(data))
+        return evaluate(
+            TimeFrequencyAUCEvaluator(return_aggregate=False),
+            model=_TinyNet(1, t_len, 2).eval(),
+            explanation=_freq_explanation(a, data, meta, rfft),
+            data=data,
+            labels=np.zeros(n, dtype=np.int64),
+        )
+
+    plain = score(None)
+    with caplog.at_level("WARNING"):
+        assert score(128.0) == plain
+    assert "the transform's fs is 128 Hz" in caplog.text

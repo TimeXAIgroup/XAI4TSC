@@ -671,6 +671,9 @@ class DatasetBase(ABC):
     """Human-readable dataset identifier."""
     data_domain: Domain = Domain.TIME
     """Signal domain the loaded arrays are expressed in (see above)."""
+    sampling_rate: float | None = None
+    """Sampling rate in Hz of the series; ``None`` when unknown. It labels plot
+    axes (as a transform's ``fs``) and never changes a number."""
     _splits: list = None
     """Cached list of (X, y, metadata) tuples set by :meth:`split`."""
     _encoder = None

@@ -21,6 +21,8 @@ def _load_numpy(directory: Path) -> tuple:
     Load a single-file numpy dataset.
 
     Expects one ``data*.npy`` file and one ``label*.json`` file in *directory*.
+    The array is memory-mapped read-only, so only the rows a split indexes are
+    read into memory, and the full array never is.
     """
     files = [f for f in directory.iterdir() if f.is_file()]
     data = None
@@ -29,7 +31,7 @@ def _load_numpy(directory: Path) -> tuple:
 
     for f in files:
         if "data" in f.stem and f.suffix == ".npy":
-            data = np.load(f)
+            data = np.load(f, mmap_mode="r")
         elif "label" in f.stem and f.suffix == ".json":
             labels, metadata = load_json(f)
 

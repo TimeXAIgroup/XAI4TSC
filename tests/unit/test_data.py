@@ -430,6 +430,38 @@ def test_local_dataset_max_samples_restricts_in_split(tmp_path):
 
 
 @pytest.mark.unit
+def test_local_dataset_memmaps_and_splits_like_a_fully_loaded_copy(tmp_path):
+    # Every step between load and split (transpose, restriction, truncation,
+    # imputation, float32 cast) has to work on a read-only memmap and give the
+    # same splits as the array read into memory.
+    rng = np.random.default_rng(0)
+    data = rng.standard_normal((40, 30, 2))  # float64, (B, T, C)
+    data[::4, 5, 1] = np.nan
+    np.save(tmp_path / "data.npy", data)
+    labels = [{"label": int(i % 3)} for i in range(40)]
+    (tmp_path / "labels.json").write_text(json.dumps(labels))
+
+    class _InMemory(LocalDataset):
+        def load(self):
+            data, labels, metadata = super().load()
+            return np.array(data), labels, metadata
+
+    kwargs = {"layout": "btc", "max_samples": 30, "max_series_length": 20}
+    ds = LocalDataset(tmp_path, name="mm", **kwargs)
+    assert isinstance(ds.load()[0], np.memmap)
+
+    splits, _ = ds.split(impute_missing=True, random_state=1)
+    reference, _ = _InMemory(tmp_path, name="mm", **kwargs).split(
+        impute_missing=True, random_state=1
+    )
+    for (x, y, _), (rx, ry, _) in zip(splits, reference, strict=True):
+        assert type(x) is np.ndarray, "a split must not hold the file open"
+        assert x.dtype == np.float32
+        np.testing.assert_array_equal(x, rx)
+        np.testing.assert_array_equal(y, ry)
+
+
+@pytest.mark.unit
 def test_a_dataset_without_a_partition_refuses_predefined_splits(tmp_path):
     # Splitting by the fractions anyway would make the flag lie, and the runner's
     # split-cache key drops the fractions whenever the flag is set. The message

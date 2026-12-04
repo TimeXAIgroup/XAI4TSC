@@ -390,6 +390,11 @@ class LocalDataset(DatasetBase):
     ``train_y.npy``, ``test_x.npy``, ...), use
     :meth:`~xai4tsc.data.DatasetBase.load_saved_splits` directly.
 
+    ``data*.npy`` is memory-mapped: :meth:`load` returns a read-only
+    :class:`numpy.memmap`, and :meth:`~xai4tsc.data.DatasetBase.split` reads only
+    the rows of each split, so peak memory is about the size of the splits rather
+    than the file plus the splits. Each split is cast to float32, so a float32
+    file is the cheap case; a float64 file is read at double size per split.
     """
 
     def __init__(
@@ -455,7 +460,11 @@ class LocalDataset(DatasetBase):
         Returns
         -------
         tuple
-            ``(data, labels, metadata)`` with data in ``(B, C, T)`` layout.
+            ``(data, labels, metadata)`` with data a read-only
+            :class:`numpy.memmap` in ``(B, C, T)`` layout. It reads from the
+            file: in-place writes raise, and overwriting or deleting
+            ``data*.npy`` while it is in use crashes the process on the next
+            read. Take ``np.array(data)`` for an independent, writable copy.
         """
         data, labels, metadata = _load_numpy(self.path)
         # Local data only: UCR/UEA data is already (B, C, T).

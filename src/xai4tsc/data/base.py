@@ -427,7 +427,18 @@ def decode_labels(encoder: object, indices: np.ndarray) -> np.ndarray:
     -------
     np.ndarray
         Original label values, one per index. A powerset encoder returns 2-D rows.
+
+    Raises
+    ------
+    ValueError
+        If *indices* is not 1-D: a multi-hot row holds indicator bits, and reading
+        them as class indices would name the wrong classes.
     """
+    if np.ndim(indices) != 1:
+        raise ValueError(
+            f"decode_labels takes 1-D class indices, got shape {np.shape(indices)}; "
+            "a multi-hot row is already the label and needs no decoding."
+        )
     idx = np.asarray(indices, dtype=np.int64)
     classes = getattr(encoder, "classes_", None)
     if classes is not None:

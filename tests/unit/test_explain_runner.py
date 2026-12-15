@@ -276,6 +276,31 @@ def test_save_exp_values_writes_artifacts(tmp_path, monkeypatch):
     assert labels == ["class_0", "class_1"]  # decoded via the encoder
 
 
+@pytest.mark.unit
+def test_save_exp_values_keeps_multi_hot_rows(tmp_path, monkeypatch):
+    # Read as class indices, the bits of [1, 0, 1] would name 19Hz, 7Hz, 19Hz.
+    encoder = _NamedEncoder()
+    encoder.classes_ = np.array(["7Hz", "19Hz", "37Hz"])
+    exp = _make_explanation(encoder)
+    exp.labels = np.array([[1, 0, 1], [0, 1, 0]])
+    _patch_recorder(monkeypatch, exp)
+    cfg = _explainer_config("index", save_exp_values=True)
+    cfg["samples"]["indices"] = [0, 2]
+
+    runner_explain._generate_explanation(
+        model=object(),
+        data=np.zeros((4, 1, 4), dtype=np.float32),
+        labels=np.array([[1, 0, 1], [0, 1, 0], [0, 1, 0], [1, 0, 1]]),
+        encoder=encoder,
+        config={"results_rel_path": tmp_path},
+        explainer_config=cfg,
+    )
+
+    save_to = tmp_path / "explanations" / "explanations_integrated_gradients"
+    labels = json.loads((save_to / "labels.json").read_text())
+    assert labels == [[1, 0, 1], [0, 1, 0]]
+
+
 class _NamedEncoder:
     """Fitted-encoder stand-in whose classes are named "1", "2", "3"."""
 

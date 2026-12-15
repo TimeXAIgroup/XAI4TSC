@@ -403,10 +403,14 @@ def _generate_explanation(
                 explanation_dir / "target_mask.npy",
                 np.asarray(explanation.target_mask),
             )
-        try:
-            decoded_labels = decode_labels(explanation.encoder, explanation.labels)
-        except Exception:
-            decoded_labels = explanation.labels
+        if np.ndim(explanation.labels) > 1:
+            # A multi-hot row already is the stored label, as in save_splits().
+            decoded_labels = np.asarray(explanation.labels)
+        else:
+            try:
+                decoded_labels = decode_labels(explanation.encoder, explanation.labels)
+            except Exception:
+                decoded_labels = explanation.labels
         with open(explanation_dir / "labels.json", "w") as f:
             json.dump(decoded_labels.tolist(), f)
         logger.info("Explanation values saved to %s", explanation_dir)

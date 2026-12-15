@@ -19,6 +19,7 @@ from xai4tsc.data.base import (
     _ensure_bct,
     _impute_data,
     _split_dataset,
+    decode_labels,
 )
 from xai4tsc.data.data_loaders import load_json, load_metadata
 from xai4tsc.data.datasets import (
@@ -1521,3 +1522,11 @@ def test_an_encoding_that_says_nothing_about_classes_scopes_nothing():
 def test_a_non_positive_sampling_rate_is_refused(tmp_path):
     with pytest.raises(ValueError, match="sampling_rate must be a positive"):
         LocalDataset(tmp_path, name="x", sampling_rate=0)
+
+
+@pytest.mark.unit
+def test_decode_labels_refuses_multi_hot_rows():
+    encoder = LabelEncoder().fit(["7Hz", "19Hz", "37Hz"])
+    assert decode_labels(encoder, np.array([0, 2])).tolist() == ["19Hz", "7Hz"]
+    with pytest.raises(ValueError, match="1-D"):
+        decode_labels(encoder, np.array([[1, 0, 1]]))

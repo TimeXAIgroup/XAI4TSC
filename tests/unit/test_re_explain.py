@@ -35,6 +35,8 @@ _RE_EXPLAIN = sorted(
 )
 _WORKING = [c for c in _RE_EXPLAIN if c not in BLOCKED_BY_BACKEND]
 _BLOCKED = sorted(BLOCKED_BY_BACKEND, key=lambda c: c.__name__)
+# The explained samples; every explanation below is built on these rows.
+_DATA = np.random.default_rng(0).standard_normal((4, 1, 24)).astype(np.float32)
 
 
 def _name(metric_class: type) -> str:
@@ -70,14 +72,12 @@ class _Tiny(nn.Module):
 def setup():
     """Build a tiny model and a real Integrated Gradients explanation."""
     torch.manual_seed(0)
-    rng = np.random.default_rng(0)
-    data = rng.standard_normal((4, 1, 24)).astype(np.float32)
     labels = np.array([0, 1, 0, 1])
     model = _Tiny().eval()
     exp = _get_explanation(
         explainer=IntegratedGradientsExplainer(n_steps=8),
         model=model,
-        data=data,
+        data=_DATA,
         labels=labels,
         encoder=LabelEncoder().fit(labels),
         targets="label",
@@ -118,7 +118,7 @@ def test_closure_leaves_the_stored_explainer_unchanged():
     exp = _get_explanation(
         explainer=_Counting(),
         model=model,
-        data=np.zeros((4, 1, 24), dtype=np.float32),
+        data=_DATA,
         labels=labels,
         encoder=LabelEncoder().fit(labels),
         targets="label",
@@ -126,8 +126,8 @@ def test_closure_leaves_the_stored_explainer_unchanged():
         device="cpu",
     )[0]
     f = QuantusEvaluator._make_explain_func(exp, "cpu")
-    f(model, exp.data, labels)
-    f(model, exp.data, labels)
+    f(model, _DATA, labels)
+    f(model, _DATA, labels)
 
     assert exp.explainer.calls == 1
 
@@ -140,7 +140,7 @@ def test_closure_reproduces_a_direct_explain(setup):
     model, exp = setup
     f = QuantusEvaluator._make_explain_func(exp, "cpu")
 
-    assert np.allclose(f(model, exp.data, np.array([0, 1, 0, 1])), exp.exp_values)
+    assert np.allclose(f(model, _DATA, np.array([0, 1, 0, 1])), exp.exp_values)
 
 
 @pytest.mark.unit
@@ -150,7 +150,7 @@ def test_closure_accepts_the_device_kwarg_quantus_injects(setup):
     f = QuantusEvaluator._make_explain_func(exp, "cpu")
 
     assert np.allclose(
-        f(model, exp.data, np.array([0, 1, 0, 1]), device="cpu"), exp.exp_values
+        f(model, _DATA, np.array([0, 1, 0, 1]), device="cpu"), exp.exp_values
     )
 
 
@@ -180,7 +180,7 @@ def test_re_explain_metrics_score(setup, metric):
         QuantusEvaluator(metric, **_cheap_params(metric)),
         model,
         explanation=exp,
-        data=exp.data,
+        data=_DATA,
         labels=exp.labels,
         call_params={"softmax": True},
     )
@@ -198,7 +198,7 @@ def test_backend_blocked_metrics_are_refused_with_a_reason(setup, metric):
             QuantusEvaluator(metric),
             model,
             explanation=exp,
-            data=exp.data,
+            data=_DATA,
             labels=exp.labels,
         )
 
@@ -223,7 +223,7 @@ def test_user_explain_func_kwargs_is_not_written_into(setup):
         ),
         model,
         explanation=exp,
-        data=exp.data,
+        data=_DATA,
         labels=exp.labels,
         call_params={"softmax": True, "explain_func_kwargs": mine},
     )
@@ -251,7 +251,7 @@ def test_aggregate_func_defaults_to_nanmean(setup):
     """Quantus aggregates with np.mean, so one NaN sample would poison the score."""
     model, exp = setup
 
-    QuantusEvaluator(_Capture).evaluate(model, exp, exp.data, exp.labels, device="cpu")
+    QuantusEvaluator(_Capture).evaluate(model, exp, _DATA, exp.labels, device="cpu")
 
     assert _Capture.seen["aggregate_func"] is np.nanmean
 
@@ -261,7 +261,7 @@ def test_a_user_aggregate_func_wins(setup):
     model, exp = setup
 
     QuantusEvaluator(_Capture, aggregate_func=np.median).evaluate(
-        model, exp, exp.data, exp.labels, device="cpu"
+        model, exp, _DATA, exp.labels, device="cpu"
     )
 
     assert _Capture.seen["aggregate_func"] is np.median
@@ -281,7 +281,7 @@ def test_re_explain_metric_still_refuses_a_frequency_explanation(setup):
             QuantusEvaluator(q.MaxSensitivity),
             model,
             explanation=lifted,
-            data=exp.data,
+            data=_DATA,
             labels=exp.labels,
         )
 
@@ -319,7 +319,7 @@ def test_every_unblocked_metric_actually_calls_our_explainer(setup, monkeypatch)
             QuantusEvaluator(metric, **_cheap_params(metric)),
             model,
             explanation=exp,
-            data=exp.data,
+            data=_DATA,
             labels=exp.labels,
             call_params={"softmax": True},
         )
@@ -332,14 +332,12 @@ def test_every_unblocked_metric_actually_calls_our_explainer(setup, monkeypatch)
 def _stochastic_exp(explainer: ExplainerBase):
     """Build a real explanation from a stochastic explainer."""
     torch.manual_seed(0)
-    rng = np.random.default_rng(0)
-    data = rng.standard_normal((4, 1, 24)).astype(np.float32)
     labels = np.array([0, 1, 0, 1])
     model = _Tiny().eval()
     exp = _get_explanation(
         explainer=explainer,
         model=model,
-        data=data,
+        data=_DATA,
         labels=labels,
         encoder=LabelEncoder().fit(labels),
         targets="label",
@@ -374,8 +372,8 @@ def test_closure_is_pure_for_a_stochastic_explainer(method):
     f = QuantusEvaluator._make_explain_func(exp, "cpu")
     targets = np.array([0, 1, 0, 1])
 
-    first = f(model, exp.data, targets)
-    assert np.allclose(first, f(model, exp.data, targets))
+    first = f(model, _DATA, targets)
+    assert np.allclose(first, f(model, _DATA, targets))
     assert np.allclose(first, QuantusEvaluator.real_attribution(exp.exp_values))
 
 
@@ -392,7 +390,7 @@ def test_max_sensitivity_is_nonzero_for_a_stochastic_explainer():
         QuantusEvaluator(q.MaxSensitivity, **_cheap_params(q.MaxSensitivity)),
         model,
         explanation=exp,
-        data=exp.data,
+        data=_DATA,
         labels=exp.labels,
         device="cpu",
     )
@@ -416,7 +414,7 @@ def test_seed_is_offered_only_to_metrics_that_declare_it(setup):
         QuantusEvaluator(q.Complexity, disable_warnings=True),
         model,
         explanation=exp,
-        data=exp.data,
+        data=_DATA,
         labels=exp.labels,
         device="cpu",
         seed=12345,
@@ -427,7 +425,7 @@ def test_seed_is_offered_only_to_metrics_that_declare_it(setup):
         QuantusEvaluator(q.RandomLogit, **_cheap_params(q.RandomLogit)),
         model,
         explanation=exp,
-        data=exp.data,
+        data=_DATA,
         labels=exp.labels,
         device="cpu",
         seed=12345,
@@ -453,7 +451,7 @@ def _scaled_explanation(call_params):
     return _get_explanation(
         explainer=_Scaling(),
         model=_Tiny().eval(),
-        data=np.zeros((4, 1, 24), dtype=np.float32),
+        data=_DATA,
         labels=labels,
         encoder=LabelEncoder().fit(labels),
         call_params=call_params,
@@ -499,7 +497,7 @@ def test_closure_replays_the_recorded_call_params():
     model = _Tiny().eval()
 
     again = QuantusEvaluator._make_explain_func(exp, "cpu")(
-        model, exp.data, np.array([0, 1, 0, 1])
+        model, _DATA, np.array([0, 1, 0, 1])
     )
 
     assert np.allclose(again, exp.exp_values)
@@ -511,7 +509,7 @@ def test_closure_replays_call_params_alongside_quantus_device():
     exp = _scaled_explanation({"scale": 3})
 
     again = QuantusEvaluator._make_explain_func(exp, "cpu")(
-        _Tiny().eval(), exp.data, np.array([0, 1, 0, 1]), device="cpu"
+        _Tiny().eval(), _DATA, np.array([0, 1, 0, 1]), device="cpu"
     )
 
     assert np.allclose(again, exp.exp_values)
@@ -524,7 +522,7 @@ def test_closure_warns_on_other_explain_func_kwargs(caplog):
 
     with caplog.at_level("WARNING", logger="xai4tsc.evaluation.base"):
         again = QuantusEvaluator._make_explain_func(exp, "cpu")(
-            _Tiny().eval(), exp.data, np.array([0, 1, 0, 1]), scale=99
+            _Tiny().eval(), _DATA, np.array([0, 1, 0, 1]), scale=99
         )
 
     assert "scale" in caplog.text
@@ -538,7 +536,7 @@ def test_multi_target_forwards_call_params_on_every_class():
     exps = _get_explanation(
         explainer=_Scaling(),
         model=_Tiny().eval(),
-        data=np.zeros((4, 1, 24), dtype=np.float32),
+        data=_DATA,
         labels=labels,
         encoder=LabelEncoder().fit(labels),
         call_params={"scale": 3},

@@ -512,7 +512,6 @@ def _get_explanation(
                 explainer_call_params=dict(call_params or {}),
                 explanation_type=explainer.explanation_type,
                 exp_values=exp_values,
-                data=data[rows],
                 labels=None if labels is None else labels[rows],
                 encoder=encoder,
                 indices=indices[rows],
@@ -530,10 +529,11 @@ def _get_explanation(
         )
 
     if save_path is not None:
-        for exp in explanations:
+        for exp, (rows, _) in zip(explanations, requests, strict=True):
             if len(exp.exp_values):
                 plot_exp(
                     exp,
+                    data[rows],
                     save_path=save_path,
                     visualization_type=visualization_type,
                     sampling_rate=sampling_rate,
@@ -595,7 +595,7 @@ def _grid_labels(exp: Explanation, signal_length: int, fs: float | None) -> dict
 
 def plot_exp(
     exp: Explanation,
-    norm: bool = True,
+    data: np.ndarray,
     save_path: Path | str | None = None,
     visualization_type: Sequence[str] = ("points",),
     sampling_rate: float | None = None,
@@ -629,8 +629,9 @@ def plot_exp(
     ----------
     exp : Explanation
         The explanation to render.
-    norm : bool, optional
-        Whether to normalize explanation values, by default True.
+    data : np.ndarray
+        The explained samples, one per row of *exp* and in its order, in the
+        data domain: ``x[exp.indices]`` for the ``x`` it was generated from.
     save_path : Path | str | None, optional
         Directory to save the plots to, by default None.
     visualization_type : Sequence[str], optional
@@ -651,7 +652,8 @@ def plot_exp(
     NotScorableError
         If *exp* has no rows: no explained sample carries its class.
     ValueError
-        If *exp* is a frequency / time-frequency explanation but carries no
+        If *data* does not have one row per row of *exp*, or *exp* is a
+        frequency / time-frequency explanation but carries no
         ``exp.transform`` to derive the transformed signal from, or
         *sampling_rate* is not positive, or only one of *vmin* and *vmax* is
         given.
@@ -661,6 +663,11 @@ def plot_exp(
     from ..evaluation.evaluate import _require_rows
 
     _require_rows(exp, "plot_exp")
+    if len(data) != len(exp.exp_values):
+        raise ValueError(
+            f"plot_exp got {len(data)} data rows for an explanation of "
+            f"{len(exp.exp_values)}; pass x[exp.indices]."
+        )
     save_path = Path(save_path) if isinstance(save_path, str) else save_path
     save_path.mkdir(parents=True, exist_ok=True)
 
@@ -675,19 +682,19 @@ def plot_exp(
     # derived on demand; time-domain explanations plot against the raw series.
     if is_transformed:
         signal = (
-            exp.transform.forward(torch.as_tensor(exp.data, dtype=torch.float32))
+            exp.transform.forward(torch.as_tensor(data, dtype=torch.float32))
             .cpu()
             .numpy()
         )
     else:
-        signal = exp.data
+        signal = data
 
-    signal_length = exp.data.shape[-1]
+    signal_length = data.shape[-1]
     _check_fs(sampling_rate, "sampling_rate")
     limits = {"vmin": vmin, "vmax": vmax}
     fs = exp.transform.fs if exp.transform is not None else None
     rates = sampling_rates(
-        exp.metadata, exp.data.shape[0], fs if fs is not None else sampling_rate
+        exp.metadata, len(data), fs if fs is not None else sampling_rate
     )
 
     names = class_names(exp.encoder)
@@ -695,7 +702,7 @@ def plot_exp(
         exp.explained_targets if exp.explained_targets is not None else exp.labels
     )
 
-    for sample_ind in range(exp.data.shape[0]):
+    for sample_ind in range(len(data)):
         signal_i = signal[sample_ind : sample_ind + 1]
         idx = exp.indices[sample_ind]
         label = _class_label(names, int(explained[sample_ind]))

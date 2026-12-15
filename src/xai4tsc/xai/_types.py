@@ -46,19 +46,19 @@ class Explanation:
         ``(n_samples, C, n_freq, n_time)`` for :attr:`Domain.TIME_FREQUENCY`.
         Empty, with no rows, for a class no sample carries; such an explanation
         cannot be scored, plotted or saved.
-    data : np.ndarray
-        Original input samples that were explained, shape ``(N, C, T)``.
     labels : np.ndarray or None
-        Class labels for each sample in ``data``; ``None`` when the explanation
-        was generated without labels.
+        Class labels of the explained samples, one per row; ``None`` when the
+        explanation was generated without labels.
     indices : np.ndarray
-        Indices into the test set from which ``data`` was drawn.
+        Row of each explained sample in the data it was drawn from, one per
+        row. The only link back to that data (``data[indices]`` gives the
+        explained rows) and the key for joining explanations by sample.
     encoder : object
         Fitted label encoder used during dataset preparation.
     meta : dict
         Any extra metadata returned by the explainer.
     data_domain : Domain
-        Signal domain of ``data``. Defaults to :attr:`Domain.TIME`.
+        Signal domain of the explained data. Defaults to :attr:`Domain.TIME`.
     explanation_domain : Domain
         Signal domain of ``exp_values``. Defaults to :attr:`Domain.TIME`. May
         differ from ``data_domain`` (e.g. a frequency explainer consumes
@@ -66,7 +66,7 @@ class Explanation:
     transform : DomainTransform, optional
         The stateful transform mapping between the time domain and
         ``data_domain`` / ``explanation_domain``. ``None`` for pure time-domain
-        explanations. Freq/TF views of ``data`` are *derived* on demand via
+        explanations. Freq/TF views of the data are *derived* on demand via
         ``transform.forward(data)`` rather than stored.
     explained_targets : np.ndarray, optional
         Class index each attribution explains, one per sample. An attribution is
@@ -84,7 +84,6 @@ class Explanation:
     explainer: ExplainerBase
     explanation_type: str
     exp_values: np.ndarray
-    data: np.ndarray
     labels: np.ndarray | None
     indices: np.ndarray
     encoder: object

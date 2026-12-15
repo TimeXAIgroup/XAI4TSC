@@ -397,7 +397,7 @@ def localisation_setup():
         orig_indices=np.arange(4),
         device="cpu",
     )[0]
-    return model, exp
+    return model, exp, data
 
 
 _CHEAP = {
@@ -412,10 +412,10 @@ def test_s_batch_is_single_channel_and_matches_the_input(localisation_setup):
     """Quantus asserts s_batch.shape[1] == 1, so channels are unioned."""
     from xai4tsc.evaluation.base import QuantusEvaluator
 
-    _, exp = localisation_setup
+    _, exp, data = localisation_setup
     exp.metadata = [{"ground_truth": [{"pos": 2, "len": 4, "channels": [0]}]}] * 4
 
-    s_batch, keep = QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, exp.data)
+    s_batch, keep = QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, data)
 
     assert s_batch.shape == (4, 1, 24)
     assert s_batch.dtype == bool
@@ -434,7 +434,7 @@ def test_samples_without_a_region_are_dropped_not_scored(localisation_setup):
     """
     from xai4tsc.evaluation.base import QuantusEvaluator
 
-    _, exp = localisation_setup
+    _, exp, data = localisation_setup
     exp.metadata = [
         {"ground_truth": [{"pos": 0, "len": 6}]},
         {"ground_truth": []},
@@ -442,7 +442,7 @@ def test_samples_without_a_region_are_dropped_not_scored(localisation_setup):
         {"ground_truth": []},
     ]
 
-    s_batch, keep = QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, exp.data)
+    s_batch, keep = QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, data)
 
     assert keep.tolist() == [True, False, True, False]
     assert s_batch.shape[0] == 2, "only the samples with a region are handed over"
@@ -470,11 +470,11 @@ def test_nothing_to_localise_against_raises(localisation_setup, label, metadata)
     """Better a stated error than a score computed against an empty mask."""
     from xai4tsc.evaluation.base import QuantusEvaluator
 
-    _, exp = localisation_setup
+    _, exp, data = localisation_setup
     exp.metadata = metadata
 
     with pytest.raises(ValueError, match=r"ground-truth|no metadata"):
-        QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, exp.data)
+        QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, data)
 
 
 @pytest.mark.unit
@@ -495,14 +495,14 @@ def test_every_localisation_metric_scores_with_ground_truth(localisation_setup, 
     from xai4tsc.evaluation.base import QuantusEvaluator
     from xai4tsc.evaluation.evaluate import evaluate
 
-    model, exp = localisation_setup
+    model, exp, data = localisation_setup
     exp.metadata = [{"ground_truth": [{"pos": 4, "len": 8}]}] * 4
 
     score = evaluate(
         QuantusEvaluator(metric, **_CHEAP),
         model=model,
         explanation=exp,
-        data=exp.data,
+        data=data,
         labels=exp.labels,
         call_params={"softmax": True},
     )
@@ -517,14 +517,14 @@ def test_a_non_localisation_metric_gets_no_s_batch(localisation_setup):
     from xai4tsc.evaluation.base import QuantusEvaluator
     from xai4tsc.evaluation.evaluate import evaluate
 
-    model, exp = localisation_setup
+    model, exp, data = localisation_setup
     exp.metadata = None  # would raise if s_batch were built
 
     score = evaluate(
         QuantusEvaluator(q.Complexity, **_CHEAP),
         model=model,
         explanation=exp,
-        data=exp.data,
+        data=data,
         labels=exp.labels,
     )
 
@@ -542,7 +542,7 @@ def test_metrics_that_need_no_ground_truth_are_never_blocked(
     """Only the localisation group has this requirement."""
     from xai4tsc.evaluation import QuantusEvaluator, ground_truth_missing
 
-    _, exp = localisation_setup
+    _, exp, _ = localisation_setup
     exp.metadata = None
 
     assert ground_truth_missing(QuantusEvaluator(metric), exp) is None
@@ -559,7 +559,7 @@ def test_one_target_without_a_region_for_it_is_not_scorable(localisation_setup):
     from xai4tsc.evaluation import QuantusEvaluator, ground_truth_missing
     from xai4tsc.evaluation.evaluate import NotScorableError, evaluate
 
-    model, exp = localisation_setup
+    model, exp, data = localisation_setup
     exp.metadata = [{"ground_truth": [{"pos": 0, "len": 4, "classes": [1]}]}] * 4
     assert ground_truth_missing(QuantusEvaluator(q.PointingGame), exp) is None
 
@@ -569,12 +569,12 @@ def test_one_target_without_a_region_for_it_is_not_scorable(localisation_setup):
             QuantusEvaluator(q.PointingGame, **_CHEAP),
             model=model,
             explanation=exp,
-            data=exp.data,
+            data=data,
         )
     assert info.value.reason == "ground_truth"
     # The metric refuses the same way when called directly, past the check.
     with pytest.raises(NotScorableError, match="explained class"):
-        QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, exp.data)
+        QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, data)
 
 
 @pytest.mark.unit
@@ -582,7 +582,7 @@ def test_a_dataset_without_ground_truth_is_an_unmet_requirement(localisation_set
     """Most datasets declare none; that is a skip, not a failure."""
     from xai4tsc.evaluation import QuantusEvaluator, ground_truth_missing
 
-    _, exp = localisation_setup
+    _, exp, _ = localisation_setup
     exp.metadata = None
 
     reason = ground_truth_missing(QuantusEvaluator(q.PointingGame), exp)
@@ -595,7 +595,7 @@ def test_a_dataset_without_ground_truth_is_an_unmet_requirement(localisation_set
 def test_regions_present_means_nothing_is_missing(localisation_setup):
     from xai4tsc.evaluation import QuantusEvaluator, ground_truth_missing
 
-    _, exp = localisation_setup
+    _, exp, _ = localisation_setup
     exp.metadata = [{"ground_truth": [{"pos": 0, "len": 4}]}] * 4
 
     assert ground_truth_missing(QuantusEvaluator(q.PointingGame), exp) is None
@@ -612,7 +612,7 @@ def test_malformed_metadata_is_not_reported_as_a_skip(localisation_setup):
     """
     from xai4tsc.evaluation import QuantusEvaluator, ground_truth_missing
 
-    _, exp = localisation_setup
+    _, exp, _ = localisation_setup
     exp.metadata = [{"ground_truth": [{"pos": 0, "lenght": 4}]}]
 
     with pytest.raises(ValueError, match="unrecognised field"):
@@ -625,7 +625,7 @@ def test_evaluate_refuses_without_ground_truth(localisation_setup):
     from xai4tsc.evaluation.base import QuantusEvaluator
     from xai4tsc.evaluation.evaluate import NotScorableError, evaluate
 
-    model, exp = localisation_setup
+    model, exp, data = localisation_setup
     exp.metadata = None
 
     with pytest.raises(NotScorableError, match="PointingGame") as excinfo:
@@ -633,7 +633,7 @@ def test_evaluate_refuses_without_ground_truth(localisation_setup):
             QuantusEvaluator(q.PointingGame, **_CHEAP),
             model=model,
             explanation=exp,
-            data=exp.data,
+            data=data,
             labels=exp.labels,
         )
 
@@ -730,7 +730,7 @@ def test_each_class_gets_its_own_mask_on_a_multi_label_sample(published_test_spl
 @pytest.mark.unit
 def test_explained_targets_are_recorded(localisation_setup):
     """A ground-truth metric cannot pick the right region without them."""
-    _, exp = localisation_setup
+    _, exp, _ = localisation_setup
 
     assert exp.explained_targets is not None
     assert exp.explained_targets.tolist() == exp.labels.tolist(), (
@@ -772,14 +772,14 @@ def multichannel_setup():
         orig_indices=np.arange(2),
         device="cpu",
     )[0]
-    return model, exp
+    return model, exp, data
 
 
-def _batch(exp):
+def _batch(exp, data):
     """Run the ground-truth batch builder for a localisation metric."""
     from xai4tsc.evaluation.base import QuantusEvaluator
 
-    return QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, exp.data)
+    return QuantusEvaluator(q.PointingGame)._ground_truth_batch(exp, data)
 
 
 @pytest.mark.unit
@@ -791,10 +791,10 @@ def test_a_channel_scoped_region_survives_the_collapse(multichannel_setup):
     channel 1 would match nothing and vanish — a silently empty mask, which is the
     failure this whole path is built to avoid.
     """
-    _, exp = multichannel_setup
+    _, exp, data = multichannel_setup
     exp.metadata = [{"ground_truth": [{"pos": 2, "len": 4, "channels": [1]}]}] * 2
 
-    s_batch, _ = _batch(exp)
+    s_batch, _ = _batch(exp, data)
 
     assert s_batch.shape == (2, 1, 16)
     assert s_batch[0, 0, 2:6].all(), "the region must survive, folded onto one channel"
@@ -803,11 +803,11 @@ def test_a_channel_scoped_region_survives_the_collapse(multichannel_setup):
 @pytest.mark.unit
 def test_collapsing_a_channel_scoped_region_warns(multichannel_setup, caplog):
     """The mask can no longer say which channel carried the signal."""
-    _, exp = multichannel_setup
+    _, exp, data = multichannel_setup
     exp.metadata = [{"ground_truth": [{"pos": 2, "len": 4, "channels": [1]}]}] * 2
 
     with caplog.at_level("WARNING"):
-        _batch(exp)
+        _batch(exp, data)
 
     assert "unioned across the 3 channels" in caplog.text
     assert "PointingGame" in caplog.text
@@ -816,11 +816,11 @@ def test_collapsing_a_channel_scoped_region_warns(multichannel_setup, caplog):
 @pytest.mark.unit
 def test_no_warning_when_the_collapse_loses_nothing(multichannel_setup, caplog):
     """A region that applies to every channel collapses without losing anything."""
-    _, exp = multichannel_setup
+    _, exp, data = multichannel_setup
     exp.metadata = [{"ground_truth": [{"pos": 2, "len": 4}]}] * 2
 
     with caplog.at_level("WARNING"):
-        _batch(exp)
+        _batch(exp, data)
 
     assert "unioned across" not in caplog.text
 
@@ -828,11 +828,11 @@ def test_no_warning_when_the_collapse_loses_nothing(multichannel_setup, caplog):
 @pytest.mark.unit
 def test_no_warning_for_univariate_data(localisation_setup, caplog):
     """Nothing to collapse when there is one channel; the common case stays quiet."""
-    _, exp = localisation_setup
+    _, exp, data = localisation_setup
     exp.metadata = [{"ground_truth": [{"pos": 2, "len": 4}]}] * 4
 
     with caplog.at_level("WARNING"):
-        _batch(exp)
+        _batch(exp, data)
 
     assert "unioned across" not in caplog.text
 

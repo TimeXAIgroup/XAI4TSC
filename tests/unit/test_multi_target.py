@@ -44,7 +44,6 @@ def _exp(exp_values: np.ndarray, domain: Domain) -> Explanation:
         explainer="x",
         explanation_type="feature_attribution",
         exp_values=exp_values,
-        data=np.zeros(1),
         labels=np.zeros(1),
         encoder=None,
         indices=np.arange(1),
@@ -202,10 +201,10 @@ def test_scoring_an_empty_explanation_raises_no_targets(evaluator):
 
 @pytest.mark.unit
 def test_plotting_an_empty_explanation_raises_no_targets(tmp_path):
-    _, (_, empty) = _empty_class()
+    data, (_, empty) = _empty_class()
 
     with pytest.raises(NotScorableError) as raised:
-        plot_exp(empty, save_path=tmp_path)
+        plot_exp(empty, data[:0], save_path=tmp_path)
     assert raised.value.reason == "no_targets"
     assert not list(tmp_path.iterdir())
 
@@ -222,14 +221,13 @@ def test_plot_exp_time_writes_flat_files(tmp_path):
         explainer="x",
         explanation_type="feature_attribution",
         exp_values=exp_values,
-        data=data,
         labels=np.array([0, 1], dtype=np.int64),
         encoder=encoder,
         indices=np.array([7, 9]),
         meta=None,
         explanation_domain=Domain.TIME,
     )
-    plot_exp(exp, save_path=tmp_path, visualization_type=["points"])
+    plot_exp(exp, data, save_path=tmp_path, visualization_type=["points"])
 
     # Flat files tagged by index; no per-index sub-directories. (The plotters
     # append a per-sample counter before the extension, so match with a glob.)
@@ -250,7 +248,6 @@ def test_plot_exp_timefrequency_writes_flat_files(tmp_path):
         explainer="x",
         explanation_type="feature_attribution",
         exp_values=exp_values,
-        data=data,
         labels=np.array([0, 1], dtype=np.int64),
         encoder=encoder,
         indices=np.array([3, 5]),
@@ -259,7 +256,7 @@ def test_plot_exp_timefrequency_writes_flat_files(tmp_path):
         transform=transform,
     )
     assert grid  # sanity: grid is non-empty
-    plot_exp(exp, save_path=tmp_path)
+    plot_exp(exp, data, save_path=tmp_path)
 
     assert not any(p.is_dir() for p in tmp_path.iterdir())
     assert list(tmp_path.glob("relevance_index_3_class_0_timefrequency*.png"))
@@ -269,13 +266,16 @@ def test_plot_exp_timefrequency_writes_flat_files(tmp_path):
 # ── plot_exp: filenames name the explained class, spelled for a filesystem ────
 
 
+# The two samples a _time_exp explains.
+_TIME_DATA = np.zeros((2, 1, 8), dtype=np.float32)
+
+
 def _time_exp(labels, encoder, explained=None):
     """Build a minimal 2-sample time-domain explanation for the filename tests."""
     return Explanation(
         explainer="x",
         explanation_type="feature_attribution",
         exp_values=np.zeros((2, 1, 8), dtype=np.float32),
-        data=np.zeros((2, 1, 8), dtype=np.float32),
         encoder=encoder,
         labels=np.asarray(labels, dtype=np.int64),
         indices=np.array([7, 9]),
@@ -293,7 +293,7 @@ def test_plot_exp_multihot_filenames_need_no_quoting(tmp_path):
     encoder = PowersetLabelEncoder().fit(np.array([[0, 0, 1], [1, 0, 0]]))
     exp = _time_exp([0, 1], encoder)
 
-    plot_exp(exp, save_path=tmp_path, visualization_type=["points"])
+    plot_exp(exp, _TIME_DATA, save_path=tmp_path, visualization_type=["points"])
 
     written = [p.name for p in tmp_path.iterdir()]
     assert written
@@ -308,7 +308,7 @@ def test_plot_exp_names_the_explained_class_not_the_label(tmp_path):
     encoder = LabelEncoder().fit(np.array([0, 1, 2]))
     exp = _time_exp([0, 1], encoder, explained=[2, 2])
 
-    plot_exp(exp, save_path=tmp_path, visualization_type=["points"])
+    plot_exp(exp, _TIME_DATA, save_path=tmp_path, visualization_type=["points"])
 
     assert list(tmp_path.glob("relevance_index_7_class_2_points*.png"))
     assert not list(tmp_path.glob("relevance_index_7_class_0_points*.png"))
@@ -320,7 +320,7 @@ def test_plot_exp_falls_back_to_the_class_index_when_unnamed(tmp_path):
     # identifier, and a plot is still written rather than an IndexError raised.
     exp = _time_exp([0, 1], LabelEncoder())
 
-    plot_exp(exp, save_path=tmp_path, visualization_type=["points"])
+    plot_exp(exp, _TIME_DATA, save_path=tmp_path, visualization_type=["points"])
 
     assert list(tmp_path.glob("relevance_index_7_class_0_points*.png"))
     assert list(tmp_path.glob("relevance_index_9_class_1_points*.png"))
@@ -337,9 +337,18 @@ def test_plot_exp_makes_a_supplied_class_name_safe_for_the_filesystem(tmp_path):
     )
     exp = _time_exp([0, 1], encoder)
 
-    plot_exp(exp, save_path=tmp_path, visualization_type=["points"])
+    plot_exp(exp, _TIME_DATA, save_path=tmp_path, visualization_type=["points"])
 
     written = [p.name for p in tmp_path.iterdir()]
     assert written
     assert not [p for p in written if set(" /[]") & set(p)], written
     assert any("a_b" in name for name in written)
+
+
+@pytest.mark.unit
+def test_plot_exp_refuses_data_that_is_not_the_explained_rows(tmp_path):
+    # Uncut data would pair sample i's relevance with another sample's signal.
+    exp = _time_exp([0, 1], LabelEncoder().fit(np.array([0, 1])))
+
+    with pytest.raises(ValueError, match=r"x\[exp.indices\]"):
+        plot_exp(exp, np.zeros((5, 1, 8), np.float32), save_path=tmp_path)

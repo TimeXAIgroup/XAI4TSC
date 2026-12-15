@@ -144,7 +144,6 @@ def _bound_perturb_func(seed=None, **params):
         explainer=None,
         explanation_type="feature_attribution",
         exp_values=np.ones_like(data),
-        data=data,
         labels=None,
         indices=np.arange(2),
         encoder=None,

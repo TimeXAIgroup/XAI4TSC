@@ -160,7 +160,6 @@ def test_animate_uses_the_evaluator_built_for_the_metric(tmp_path):
         explainer=None,
         explanation_type="feature_attribution",
         exp_values=np.abs(RFFTransform().forward(torch.as_tensor(data)).numpy()),
-        data=data,
         labels=None,
         indices=np.arange(2),
         encoder=None,

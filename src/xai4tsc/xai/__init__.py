@@ -32,6 +32,7 @@ from .explain import (
     NotExplainableError,
     check_explainable,
     generate_explanation,
+    plot_exp,
 )
 from .wrappers import SignExplainer
 
@@ -49,4 +50,5 @@ __all__ = [
     "WrapperExplainer",
     "check_explainable",
     "generate_explanation",
+    "plot_exp",
 ]

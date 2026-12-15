@@ -540,7 +540,7 @@ def test_metadata_is_on_the_explanation_before_it_is_plotted(monkeypatch, tmp_pa
     explainer, _ = _recording_explainer(monkeypatch)
     seen = []
     monkeypatch.setattr(
-        xai_explain, "plot_exp", lambda exp, **kwargs: seen.append(exp.metadata)
+        xai_explain, "plot_exp", lambda exp, data, **kwargs: seen.append(exp.metadata)
     )
     _get_explanation(
         explainer=explainer,

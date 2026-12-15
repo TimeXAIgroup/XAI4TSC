@@ -41,7 +41,7 @@ The package is organised into the following submodules:
 Key functions
 ~~~~~~~~~~~~~
 
-The three functions a package user reaches for, in pipeline order. Each is also
+The four functions a package user reaches for, in pipeline order. Each is also
 re-exported at the top level (e.g. ``from xai4tsc import generate_explanation``)
 and from its submodule (e.g. ``from xai4tsc.models import load_model``).
 
@@ -51,6 +51,7 @@ Function                                                     Purpose
 :func:`~xai4tsc.models.models.load_model`                   Reload a model from a checkpoint.
 :func:`~xai4tsc.xai.explain.generate_explanation`           Produce one :class:`~xai4tsc.xai.Explanation` per explained class.
 :func:`~xai4tsc.evaluation.evaluate.evaluate`               Score an explanation with an evaluator.
+:func:`~xai4tsc.xai.explain.plot_exp`                       Plot an explanation over its data rows, one file per sample.
 ==========================================================  ===============================================================
 
 Data comes first and has no loader function: construct the dataset class for

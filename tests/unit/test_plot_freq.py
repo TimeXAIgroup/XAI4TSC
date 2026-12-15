@@ -39,7 +39,6 @@ def _exp(domain, exp_values, data, transform):
         explainer="x",
         explanation_type="feature_attribution",
         exp_values=exp_values,
-        data=data,
         labels=labels,
         indices=np.arange(data.shape[0]),
         encoder=LabelEncoder().fit(labels),
@@ -143,7 +142,7 @@ def test_plot_exp_frequency_dispatch(tmp_path):
         data,
         FourierTransform(),
     )
-    plot_exp(exp, save_path=tmp_path, visualization_type=["points"])
+    plot_exp(exp, data, save_path=tmp_path, visualization_type=["points"])
     files = list(tmp_path.rglob("*frequency*.png"))
     assert len(files) == 2
 
@@ -159,7 +158,7 @@ def test_plot_exp_timefrequency_dispatch(tmp_path):
         data,
         transform,
     )
-    plot_exp(exp, save_path=tmp_path)
+    plot_exp(exp, data, save_path=tmp_path)
     files = list(tmp_path.rglob("*timefrequency*.png"))
     assert len(files) == 2
 
@@ -198,7 +197,7 @@ def test_plot_exp_freq_without_transform_raises(tmp_path):
         None,  # no transform → cannot derive the spectrum
     )
     with pytest.raises(ValueError, match=r"without exp\.transform"):
-        plot_exp(exp, save_path=tmp_path)
+        plot_exp(exp, data, save_path=tmp_path)
 
 
 # ── axis values: Hz and seconds ───────────────────────────────────────────────
@@ -238,7 +237,7 @@ def test_plot_exp_takes_the_metadata_rate_over_the_transform_fs(monkeypatch, tmp
     data = np.random.default_rng(0).standard_normal((2, 1, 100)).astype(np.float32)
     exp = _exp(Domain.FREQUENCY, np.zeros((2, 1, 51)), data, RFFTransform(fs=200))
     exp.metadata = [{"sampling_rate": 50}, {}]
-    plot_exp(exp, save_path=tmp_path)
+    plot_exp(exp, data, save_path=tmp_path)
     first, second = calls
     assert first["freqs"][1] == pytest.approx(0.5)  # 50 Hz over 100 samples
     assert second["freqs"][1] == pytest.approx(2.0)  # no row rate: the fs
@@ -252,7 +251,7 @@ def test_plot_exp_without_a_rate_labels_cycles_and_samples(monkeypatch, tmp_path
     stft = STFTransform(n_fft=16, win_length=16, hop_length=8)
     shape = stft.forward(torch.as_tensor(data)).shape
     exp = _exp(Domain.TIME_FREQUENCY, np.zeros(shape), data, stft)
-    plot_exp(exp, save_path=tmp_path)
+    plot_exp(exp, data, save_path=tmp_path)
     (kwargs,) = calls
     assert kwargs["ylabel"] == "Frequency [cycles per series]"
     assert kwargs["xlabel"] == "Time [samples]"
@@ -267,7 +266,7 @@ def test_plot_exp_time_axis_is_seconds_with_a_rate_and_samples_without(
     data = np.zeros((2, 1, 50), dtype=np.float32)
     exp = _exp(Domain.TIME, np.zeros_like(data), data, None)
     exp.metadata = [{"sampling_rate": 25}, {}]
-    plot_exp(exp, save_path=tmp_path)
+    plot_exp(exp, data, save_path=tmp_path)
     with_rate, without = calls
     assert with_rate["xlabel"] == "Time [s]"
     assert with_rate["x_values"][1] == pytest.approx(0.04)
@@ -281,7 +280,7 @@ def test_the_sampling_rate_argument_is_the_last_fallback(monkeypatch, tmp_path):
     data = np.zeros((2, 1, 50), dtype=np.float32)
     exp = _exp(Domain.TIME, np.zeros_like(data), data, None)
     exp.metadata = [{"sampling_rate": 25}, {}]
-    plot_exp(exp, save_path=tmp_path, sampling_rate=10)
+    plot_exp(exp, data, save_path=tmp_path, sampling_rate=10)
     from_row, from_argument = calls
     assert from_row["x_values"][1] == pytest.approx(0.04)
     assert from_argument["x_values"][1] == pytest.approx(0.1)
@@ -292,7 +291,7 @@ def test_a_non_positive_sampling_rate_argument_raises(tmp_path):
     data = np.zeros((1, 1, 8), dtype=np.float32)
     exp = _exp(Domain.TIME, np.zeros_like(data), data, None)
     with pytest.raises(ValueError, match="sampling_rate must be a positive"):
-        plot_exp(exp, save_path=tmp_path, sampling_rate=0)
+        plot_exp(exp, data, save_path=tmp_path, sampling_rate=0)
 
 
 # ── time-frequency sign and shared limits ─────────────────────────────────────
@@ -346,7 +345,7 @@ def test_plot_exp_passes_the_limits_to_every_plot(
     transform = stft if domain == Domain.TIME_FREQUENCY else None
     shape = stft.forward(torch.as_tensor(data)).shape if transform else data.shape
     exp = _exp(domain, np.zeros(shape), data, transform)
-    plot_exp(exp, save_path=tmp_path, vmin=-3.0, vmax=3.0)
+    plot_exp(exp, data, save_path=tmp_path, vmin=-3.0, vmax=3.0)
     assert [(c["vmin"], c["vmax"]) for c in calls] == [(-3.0, 3.0)] * 2
 
 

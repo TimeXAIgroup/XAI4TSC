@@ -114,7 +114,6 @@ def _explanation(data, attribution, transform):
         explainer=None,
         explanation_type="feature_attribution",
         exp_values=attribution,
-        data=data,
         labels=None,
         indices=np.arange(len(data)),
         encoder=None,

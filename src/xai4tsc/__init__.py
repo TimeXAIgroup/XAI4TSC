@@ -3,8 +3,8 @@ Top-level namespace for the xai4tsc package.
 
 Exports the public API: the catalogs (``MODELS``, ``EXPLAINERS``, ``METRICS``,
 ``QUANTUS_METRICS``, ``SYNTHETIC_DATASETS``), the dataset classes, and the main
-entry points :func:`load_model`, :func:`generate_explanation`, :func:`evaluate`, and
-:func:`plot_relevance`, plus the seeding helpers
+entry points :func:`load_model`, :func:`generate_explanation`, :func:`evaluate`,
+:func:`plot_exp` and :func:`plot_relevance`, plus the seeding helpers
 (:data:`DEFAULT_SEED`, :func:`derive_seed`, :func:`resolve_rng`) that make a
 result reproducible on its own.
 """
@@ -68,6 +68,7 @@ from .xai import (
     PerturbationExplainer,
     SurrogateExplainer,
     generate_explanation,
+    plot_exp,
 )
 
 # Library convention: add NullHandler so xai4tsc is silent by default.
@@ -121,6 +122,7 @@ __all__ = [  # noqa: RUF022 — grouped by role, not alphabetical
     "METRICS",
     "QUANTUS_METRICS",
     # Visualization
+    "plot_exp",
     "plot_relevance",
     "plot_relevance_f",
     "plot_relevance_tf",

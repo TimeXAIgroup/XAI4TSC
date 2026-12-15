@@ -101,7 +101,6 @@ def test_explanation_domain_defaults_are_time():
         explainer="x",
         explanation_type="feature_attribution",
         exp_values=None,
-        data=np.zeros((2, 1, 8)),
         labels=np.zeros(2),
         indices=np.arange(2),
         encoder=None,

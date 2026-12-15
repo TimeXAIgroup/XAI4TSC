@@ -132,7 +132,7 @@ def test_sign_dispatch_via_get_explanation_label_targets():
         targets="label",
         device="cpu",
         orig_indices=np.arange(4),
-    )
+    )[0]
 
     assert exp.explainer is sign
     assert exp.explanation_type == "feature_attribution"

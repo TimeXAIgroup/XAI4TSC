@@ -49,7 +49,7 @@ and from its submodule (e.g. ``from xai4tsc.models import load_model``).
 Function                                                     Purpose
 ==========================================================  ===============================================================
 :func:`~xai4tsc.models.models.load_model`                   Reload a model from a checkpoint.
-:func:`~xai4tsc.xai.explain.generate_explanation`           Produce an :class:`~xai4tsc.xai.Explanation` for chosen samples.
+:func:`~xai4tsc.xai.explain.generate_explanation`           Produce one :class:`~xai4tsc.xai.Explanation` per explained class.
 :func:`~xai4tsc.evaluation.evaluate.evaluate`               Score an explanation with an evaluator.
 ==========================================================  ===============================================================
 

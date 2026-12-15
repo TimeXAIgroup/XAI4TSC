@@ -26,7 +26,7 @@ from . import (
     random_baseline,
     wrappers,
 )
-from ._types import Domain, Explanation, is_multi_target
+from ._types import Domain, Explanation
 from .base import ExplainerBase
 
 Targets = Literal["predicted", "label", "all"]
@@ -129,11 +129,31 @@ def generate_explanation(
     sampling_rate: float | None = None,
     vmin: float | None = None,
     vmax: float | None = None,
-) -> Explanation:
+) -> list[Explanation]:
     """
-    Generate an explanation for the given indices or for random samples.
+    Explain the given or random samples, one explanation per explained class.
 
     Set *indices* to an empty list or ``None`` to choose random samples.
+
+    The list's order and length are fixed by *targets* and the rank of *labels*,
+    so position *k* says which class an explanation is for:
+
+    =============================  ==========  =======================================
+    *targets*                      labels      list
+    =============================  ==========  =======================================
+    ``"predicted"``, ``"label"``   1-D         one explanation; the class varies per
+                                               sample
+    a class index *k*              any         one explanation of class *k*
+    ``"all"``                      any         one per class, position *k* is class
+                                               *k*
+    ``"predicted"``, ``"label"``   2-D         one per output, position *k* is output
+                                               *k*, over the samples carrying it
+    =============================  ==========  =======================================
+
+    A class no sample carries keeps its position as an explanation with no rows,
+    for which the explainer does not run; scoring or plotting it raises
+    :class:`~xai4tsc.evaluation.NotScorableError`. For a single-target request
+    write ``exp = generate_explanation(...)[0]``.
 
     Parameters
     ----------
@@ -151,15 +171,12 @@ def generate_explanation(
         recognised by its ``output_activation="sigmoid"``.
     targets : str or int, optional
         Which class to explain: ``"predicted"`` (default), ``"label"``
-        (ground truth), ``"all"`` (one explanation per class), or a class index
-        *k*, which explains output *k* for every sample, whatever the model
-        predicts or the sample is labelled. Under a per-output (2-D) label
-        encoding the three modes stack one attribution per output;
-        ``"label"`` and ``"predicted"`` then set ``Explanation.target_mask`` to
-        say which of them apply per sample. An index gives a single-target
-        explanation in every encoding, the same as
-        ``Explanation.for_target(k)`` of ``"all"`` without its *K - 1* other
-        passes.
+        (ground truth), ``"all"`` (every class), or a class index *k*, which
+        explains output *k* for every sample, whatever the model predicts or the
+        sample is labelled; it is the explanation at position *k* of ``"all"``
+        without the other passes. Under a per-output (2-D) label encoding
+        ``"label"`` and ``"predicted"`` explain each output on the samples that
+        carry it, by label or by the model over *threshold*.
     threshold : float, optional
         Decision threshold on a per-output probability, 0.5 by default. Only
         read for a per-output (multi-label) encoding with
@@ -214,8 +231,8 @@ def generate_explanation(
 
     Returns
     -------
-    Explanation
-        An object of the Explanation dataclass.
+    list of Explanation
+        One single-target explanation per explained class, as tabled above.
 
     Raises
     ------
@@ -280,7 +297,7 @@ def generate_explanation(
                 f"samples (valid: 0-{len(data) - 1})."
             )
 
-    explanation = _get_explanation(
+    return _get_explanation(
         explainer=explainer,
         model=model,
         data=data[indices],
@@ -300,26 +317,25 @@ def generate_explanation(
         vmin=vmin,
         vmax=vmax,
     )
-    return explanation
 
 
 def _per_output_mask(
     model: ModelBase,
-    exp: Explanation,
+    data: np.ndarray,
     labels: np.ndarray,
     targets: str,
     threshold: float,
     batch_size: int | None = None,
 ) -> np.ndarray:
     """
-    Build the ``(n_outputs, n_samples)`` mask of attributions that apply.
+    Return which samples carry each output under a per-output encoding.
 
     Parameters
     ----------
     model : ModelBase
         The model, queried for ``"predicted"``.
-    exp : Explanation
-        The explanation under construction, for its ``data``.
+    data : np.ndarray
+        The samples to explain.
     labels : np.ndarray
         Multi-hot labels, shape ``(n_samples, n_outputs)``.
     targets : str
@@ -333,14 +349,15 @@ def _per_output_mask(
     Returns
     -------
     np.ndarray
-        Boolean mask, transposed so the target axis leads like the stack's.
+        Boolean ``(n_outputs, n_samples)``: row *k* selects the samples that
+        carry output *k*.
     """
     if targets == "label":
         return np.asarray(labels).astype(bool).T
     # predict_probs applies the model's own output activation, which for a
     # per-output model is a sigmoid - so this is a per-label probability and
     # not a share of a competitive softmax.
-    return (predict_probs(model, exp.data, batch_size) >= threshold).T
+    return (predict_probs(model, data, batch_size) >= threshold).T
 
 
 def _get_explanation(
@@ -362,9 +379,9 @@ def _get_explanation(
     sampling_rate: float | None = None,
     vmin: float | None = None,
     vmax: float | None = None,
-) -> Explanation:
+) -> list[Explanation]:
     """
-    Use the supplied parameters to explain the given samples.
+    Explain the given samples, one explanation per explained class.
 
     Parameters
     ----------
@@ -383,14 +400,8 @@ def _get_explanation(
         arguments, by default None. Recorded on the returned explanation so the
         re-explaining metrics replay the same call.
     targets : str or int, optional
-        Which class each attribution explains: ``"predicted"`` (default) the
-        model's own top class, ``"label"`` the sample's true class, ``"all"``
-        one attribution per class stacked on a leading axis, or a class index
-        explained for every sample. Under a per-output
-        (2-D) label encoding all three stack one attribution per output;
-        ``"label"`` and ``"predicted"`` then set
-        :attr:`~xai4tsc.xai.Explanation.target_mask` to say which of them apply
-        per sample.
+        Which class each attribution explains, see :func:`generate_explanation`
+        for the explanations each request returns.
     device : str, optional
         Device to calculate on, by default "cpu"
     orig_indices : np.ndarray, optional
@@ -409,8 +420,7 @@ def _get_explanation(
         Decision threshold on a per-output probability, 0.5 by default. Only
         read for a per-output (multi-label) encoding with
         ``targets="predicted"``, where it decides which outputs a sample is
-        explained for, i.e. what
-        :attr:`~xai4tsc.xai.Explanation.target_mask` records.
+        explained for.
     batch_size : int, optional
         Samples per forward pass when the model is queried for its predictions,
         ``None`` for one pass.
@@ -424,8 +434,9 @@ def _get_explanation(
 
     Returns
     -------
-    Explanation
-        A dataclass containing the explanation and other relevant information.
+    list of Explanation
+        One single-target explanation per explained class, in the order
+        :func:`generate_explanation` documents.
 
     Raises
     ------
@@ -436,31 +447,14 @@ def _get_explanation(
     """
     data_domain = Domain(data_domain)
     check_explainable(explainer, data_domain)
-
-    # Create explanation data structure
-    exp = Explanation(
-        explainer=explainer,
-        explainer_call_params=dict(call_params or {}),
-        explanation_type=explainer.explanation_type,
-        exp_values=None,
-        data=data,
-        labels=labels,
-        encoder=encoder,
-        indices=orig_indices,
-        meta=None,
-        data_domain=data_domain,
-        explanation_domain=explainer.explanation_domain(data_domain),
-        transform=getattr(explainer, "transform", None),
-    )
+    explanation_domain = explainer.explanation_domain(data_domain)
+    n = len(data)
+    every = np.ones(n, dtype=bool)
 
     # A 2-D target is one column per model output, per the contract the data
     # layer fixes (1-D encodes class indices, 2-D one column per output). There
-    # a prediction is a *set* of labels, so no mode can name one class per
-    # sample: all three stack one attribution per output and differ only in the
-    # mask saying which of them apply. The alternative is what used to happen
-    # and was silently wrong - "label" argmaxed the multi-hot row and explained
-    # only its first active output, and "predicted" argmaxed a softmax over
-    # outputs that do not compete.
+    # a prediction is a *set* of labels, so "label" and "predicted" cannot name
+    # one class per sample: they explain each output on the samples carrying it.
     # Without labels, a sigmoid head is what says the outputs are per-label.
     per_output = (
         np.ndim(labels) > 1
@@ -474,78 +468,79 @@ def _get_explanation(
         """Return the class count: the encoder's, else the model's output width."""
         if encoder is not None:
             return len(encoder.classes_)
-        return predict_probs(model, exp.data[:1]).shape[1]
+        return predict_probs(model, data[:1]).shape[1]
 
+    # One (rows, class per row) request per explanation to return.
     if not isinstance(targets, str):
-        # A fixed class: one pass, a single target in every encoding, since one
-        # output per sample is exactly what a per-output stack row holds too.
-        n = n_outputs()
-        if not 0 <= targets < n:
+        k = n_outputs()
+        if not 0 <= targets < k:
             raise ValueError(
                 f"targets={targets} is not a class index of this model; it has "
-                f"{n} outputs (valid: 0-{n - 1})."
+                f"{k} outputs (valid: 0-{k - 1})."
             )
-        method_targets = [targets] * len(data)
-        exp.exp_values = explainer.explain(
-            model, data, device, method_targets, **exp.explainer_call_params
-        )
-        exp.explained_targets = np.asarray(method_targets, dtype=int)
-    elif targets == "all" or per_output:
-        # One attribution per class, stacked on a leading axis. The container is
-        # derived from what the explainer actually returns, not from `data`:
-        # frequency is (n, C, F), time-frequency is (n, C, n_freq, n_time), and
-        # freq/TF outputs may be complex.
-        n_classes = n_outputs()
-        exp_values = None
-        for ind in range(n_classes):
-            relevance = explainer.explain(
-                model, data, device, [ind] * len(data), **exp.explainer_call_params
-            )
-            if exp_values is None:
-                exp_values = np.empty(
-                    (n_classes, *relevance.shape), dtype=relevance.dtype
-                )
-            exp_values[ind] = relevance
-        exp.exp_values = exp_values
-        if per_output and targets != "all":
-            exp.target_mask = _per_output_mask(
-                model, exp, labels, targets, threshold, batch_size
-            )
-        # `explained_targets` names one class per sample, which a stack does
-        # not have: it stays unset here and is set by whoever reduces the stack
-        # to a single target.
-        exp.validate_target_mask()
+        requests = [(every, np.full(n, targets))]
+    elif targets == "all":
+        requests = [(every, np.full(n, k)) for k in range(n_outputs())]
+    elif per_output:
+        mask = _per_output_mask(model, data, labels, targets, threshold, batch_size)
+        requests = [(rows, np.full(int(rows.sum()), k)) for k, rows in enumerate(mask)]
     elif targets == "label":
         # Captum targets must be per-sample integer class indices, which a 1-D
         # label column already is.
-        method_targets = np.asarray(labels).astype(int).tolist()
-        exp.exp_values = explainer.explain(
-            model, data, device, method_targets, **exp.explainer_call_params
-        )
-        exp.explained_targets = np.asarray(method_targets, dtype=int)
+        requests = [(every, np.asarray(labels).astype(int))]
     else:
-        # Explain the model's predicted class for each sample.
-        method_targets = (
-            predict_probs(model, exp.data, batch_size).argmax(axis=1).tolist()
-        )
-        exp.exp_values = explainer.explain(
-            model, data, device, method_targets, **exp.explainer_call_params
-        )
-        exp.explained_targets = np.asarray(method_targets, dtype=int)
+        requests = [(every, predict_probs(model, data, batch_size).argmax(axis=1))]
 
-    exp.metadata = metadata
+    indices = np.asarray(orig_indices if orig_indices is not None else np.arange(n))
+    explanations = []
+    for rows, classes in requests:
+        # A class no sample carries gets its place in the list, but no pass.
+        exp_values = (
+            explainer.explain(
+                model,
+                data[rows],
+                device,
+                classes.astype(int).tolist(),
+                **dict(call_params or {}),
+            )
+            if rows.any()
+            else np.empty(0)
+        )
+        explanations.append(
+            Explanation(
+                explainer=explainer,
+                explainer_call_params=dict(call_params or {}),
+                explanation_type=explainer.explanation_type,
+                exp_values=exp_values,
+                data=data[rows],
+                labels=None if labels is None else labels[rows],
+                encoder=encoder,
+                indices=indices[rows],
+                meta=None,
+                data_domain=data_domain,
+                explanation_domain=explanation_domain,
+                transform=getattr(explainer, "transform", None),
+                metadata=(
+                    None
+                    if metadata is None
+                    else [m for m, keep in zip(metadata, rows, strict=True) if keep]
+                ),
+                explained_targets=classes.astype(int),
+            )
+        )
 
-    # Save results as specified
     if save_path is not None:
-        plot_exp(
-            exp,
-            save_path=save_path,
-            visualization_type=visualization_type,
-            sampling_rate=sampling_rate,
-            vmin=vmin,
-            vmax=vmax,
-        )
-    return exp
+        for exp in explanations:
+            if len(exp.exp_values):
+                plot_exp(
+                    exp,
+                    save_path=save_path,
+                    visualization_type=visualization_type,
+                    sampling_rate=sampling_rate,
+                    vmin=vmin,
+                    vmax=vmax,
+                )
+    return explanations
 
 
 def _class_label(names: list[str], index: int) -> str:
@@ -610,8 +605,7 @@ def plot_exp(
     """
     Render and save relevance plots for every sample in *exp*.
 
-    Plots are written flat under *save_path*, one file per sample (and, for
-    ``targets="all"`` explanations, per class), named
+    Plots are written flat under *save_path*, one file per sample, named
     ``relevance_index_<idx>_class_<name>...`` so samples sharing a directory do
     not overwrite one another. ``<name>`` is the class the attribution explains
     (``exp.explained_targets``, falling back to ``exp.labels``), spelled as
@@ -634,9 +628,7 @@ def plot_exp(
     Parameters
     ----------
     exp : Explanation
-        The explanation to render. Multi-target ("all") explanations are detected
-        via :func:`~xai4tsc.xai.is_multi_target` (domain-aware), so a single-target
-        time-frequency explanation is not mistaken for a multi-target one.
+        The explanation to render.
     norm : bool, optional
         Whether to normalize explanation values, by default True.
     save_path : Path | str | None, optional
@@ -656,12 +648,19 @@ def plot_exp(
 
     Raises
     ------
+    NotScorableError
+        If *exp* has no rows: no explained sample carries its class.
     ValueError
         If *exp* is a frequency / time-frequency explanation but carries no
         ``exp.transform`` to derive the transformed signal from, or
         *sampling_rate* is not positive, or only one of *vmin* and *vmax* is
         given.
     """
+    # Imported here: the evaluation package imports this one.
+    from ..evaluation._ground_truth import sampling_rates
+    from ..evaluation.evaluate import _require_rows
+
+    _require_rows(exp, "plot_exp")
     save_path = Path(save_path) if isinstance(save_path, str) else save_path
     save_path.mkdir(parents=True, exist_ok=True)
 
@@ -684,9 +683,6 @@ def plot_exp(
         signal = exp.data
 
     signal_length = exp.data.shape[-1]
-    # Imported here: the evaluation package imports this one.
-    from ..evaluation._ground_truth import sampling_rates
-
     _check_fs(sampling_rate, "sampling_rate")
     limits = {"vmin": vmin, "vmax": vmax}
     fs = exp.transform.fs if exp.transform is not None else None
@@ -694,80 +690,52 @@ def plot_exp(
         exp.metadata, exp.data.shape[0], fs if fs is not None else sampling_rate
     )
 
-    multi_target = is_multi_target(exp)
     names = class_names(exp.encoder)
-    if multi_target:
-        explained = None
-    else:
-        explained = (
-            exp.explained_targets if exp.explained_targets is not None else exp.labels
-        )
+    explained = (
+        exp.explained_targets if exp.explained_targets is not None else exp.labels
+    )
 
     for sample_ind in range(exp.data.shape[0]):
         signal_i = signal[sample_ind : sample_ind + 1]
         idx = exp.indices[sample_ind]
-        # Normalise both target modes to a list of (label, relevance) pairs so the
-        # per-domain dispatch below is written once. Multi-target stacks a class
-        # axis first: exp_values[class, sample]; single-target is exp_values[sample].
-        if multi_target:
-            # A target_mask means this sample is explained for only some of the
-            # stacked targets - plotting the rest would draw an attribution for
-            # a label the sample does not carry, which reads as a real finding.
-            items = [
-                (
-                    _class_label(names, class_ind),
-                    exp.exp_values[class_ind, sample_ind : sample_ind + 1],
-                )
-                for class_ind in range(exp.exp_values.shape[0])
-                if exp.rows_for_target(class_ind)[sample_ind]
-            ]
-        else:
-            items = [
-                (
-                    _class_label(names, int(explained[sample_ind])),
-                    exp.exp_values[sample_ind : sample_ind + 1],
-                )
-            ]
-
+        label = _class_label(names, int(explained[sample_ind]))
+        relevance_i = exp.exp_values[sample_ind : sample_ind + 1]
         axes = _grid_labels(exp, signal_length, rates[sample_ind])
-        for label, relevance_i in items:
-            # The label reaches the filesystem, and a class name may come from
-            # an encoder's `classes` argument, so a '/' in it would write into
-            # a subdirectory. A generated name - an index, or a dash-joined
-            # multi-hot row - slugs to itself.
-            base = (
-                save_path / f"relevance_index_{idx}_class_{_filename_slug(label, '?')}"
+        # The label reaches the filesystem, and a class name may come from
+        # an encoder's `classes` argument, so a '/' in it would write into
+        # a subdirectory. A generated name - an index, or a dash-joined
+        # multi-hot row - slugs to itself.
+        base = save_path / f"relevance_index_{idx}_class_{_filename_slug(label, '?')}"
+        if exp.explanation_domain == Domain.TIME_FREQUENCY:
+            # Time-frequency renders a single fixed heatmap view (no rel_type).
+            fig_path = Path(f"{base}_timefrequency.png")
+            plot_relevance_tf(
+                signal_i, relevance_i, save_path=fig_path, **limits, **axes
             )
-            if exp.explanation_domain == Domain.TIME_FREQUENCY:
-                # Time-frequency renders a single fixed heatmap view (no rel_type).
-                fig_path = Path(f"{base}_timefrequency.png")
-                plot_relevance_tf(
-                    signal_i, relevance_i, save_path=fig_path, **limits, **axes
+        else:
+            plotter = (
+                plot_relevance
+                if exp.explanation_domain == Domain.TIME
+                else plot_relevance_f
+            )
+            infix = "" if exp.explanation_domain == Domain.TIME else "_frequency"
+            for vtype in visualization_type:
+                fig_path = Path(f"{base}{infix}_{vtype}.png")
+                plotter(
+                    signal_i,
+                    relevance_i,
+                    rel_type=vtype,
+                    save_path=fig_path,
+                    **limits,
+                    **axes,
                 )
-            else:
-                plotter = (
-                    plot_relevance
-                    if exp.explanation_domain == Domain.TIME
-                    else plot_relevance_f
-                )
-                infix = "" if exp.explanation_domain == Domain.TIME else "_frequency"
-                for vtype in visualization_type:
-                    fig_path = Path(f"{base}{infix}_{vtype}.png")
-                    plotter(
-                        signal_i,
-                        relevance_i,
-                        rel_type=vtype,
-                        save_path=fig_path,
-                        **limits,
-                        **axes,
-                    )
 
-            logger.info(
-                "Saved %s explanation for sample with index %s to:\n%s",
-                exp.explanation_domain.value,
-                idx,
-                fig_path,
-            )
+        logger.info(
+            "Saved %s explanation for sample with index %s to:\n%s",
+            exp.explanation_domain.value,
+            idx,
+            fig_path,
+        )
 
 
 EXPLAINERS = {

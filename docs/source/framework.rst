@@ -82,10 +82,11 @@ Getting Started
       * - ``metric``
         - Metric result identity
       * - ``target``
-        - The class this row's attributions explain, when the explanation holds
-          one per class (``target: "all"``, a list such as ``target: [0, 2]``,
-          or a per-output label encoding). Empty for a single-target
-          explanation, where the explained class varies per sample. A name in
+        - The class this row's attributions explain, when the explainer explains
+          one class at a time (``target: "all"``, a list such as
+          ``target: [0, 2]``, or a per-output label encoding). Empty for
+          ``"predicted"`` / ``"label"`` on single-label data, where the
+          explained class varies per sample. A name in
           this column is what a ``target`` list accepts as a class name
       * - ``samples``
         - How many samples were handed to the metric. An upper bound rather than
@@ -109,6 +110,13 @@ Getting Started
    Every combination the run attempts gets a row, so the file accounts for the
    whole configuration rather than only its successes. A finished run always
    writes the global ``metrics.csv``, header-only if nothing succeeded.
+
+   **Saved attributions.** With ``save_exp_values: true`` an explainer's folder
+   holds ``exp_values.npy``, ``indices.npy`` and ``labels.json`` for the
+   explained samples. When it explains one class at a time, each class gets its
+   own subfolder ``<index>_<class>/`` with those three files, covering only the
+   samples explained for that class; a class no explained sample carries gets
+   none.
 
    **``models.csv`` is a different measurement** and so a separate file: the
    test-set performance of each model, one row per (dataset, model), rather than

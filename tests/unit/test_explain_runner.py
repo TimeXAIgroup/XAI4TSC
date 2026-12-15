@@ -73,7 +73,7 @@ def _patch_recorder(monkeypatch, return_value):
 
     def _recorder(**kwargs):
         calls.update(kwargs)
-        return return_value
+        return [return_value]
 
     monkeypatch.setattr(runner_explain, "generate_explanation", _recorder)
     return calls
@@ -283,6 +283,7 @@ def test_save_exp_values_keeps_multi_hot_rows(tmp_path, monkeypatch):
     encoder.classes_ = np.array(["7Hz", "19Hz", "37Hz"])
     exp = _make_explanation(encoder)
     exp.labels = np.array([[1, 0, 1], [0, 1, 0]])
+    exp.explained_targets = np.array([0, 0])  # the explanation of output 0
     _patch_recorder(monkeypatch, exp)
     cfg = _explainer_config("index", save_exp_values=True)
     cfg["samples"]["indices"] = [0, 2]
@@ -297,7 +298,7 @@ def test_save_exp_values_keeps_multi_hot_rows(tmp_path, monkeypatch):
     )
 
     save_to = tmp_path / "explanations" / "explanations_integrated_gradients"
-    labels = json.loads((save_to / "labels.json").read_text())
+    labels = json.loads((save_to / "0_7Hz" / "labels.json").read_text())
     assert labels == [[1, 0, 1], [0, 1, 0]]
 
 
@@ -315,7 +316,7 @@ def _run_target_list(tmp_path, monkeypatch, target):
         calls.append(kwargs)
         # The package draws the random samples on the first call only.
         indices = np.array([3, 1]) if kwargs["indices"] is None else kwargs["indices"]
-        return Explanation(
+        exp = Explanation(
             explainer="integrated_gradients",
             explanation_type="feature_attribution",
             exp_values=np.full((2, 1, 4), kwargs["targets"], dtype=np.float32),
@@ -326,6 +327,7 @@ def _run_target_list(tmp_path, monkeypatch, target):
             meta=None,
             explained_targets=np.full(2, kwargs["targets"]),
         )
+        return [exp]
 
     monkeypatch.setattr(runner_explain, "generate_explanation", _recorder)
     cfg = _explainer_config("random", target=target, save_exp_values=True)
@@ -350,13 +352,15 @@ def test_a_target_list_explains_each_class_on_the_same_samples(tmp_path, monkeyp
     assert [c["targets"] for c in calls] == [2, 0]
     assert calls[0]["indices"] is None and calls[0]["n_samples"] == 2
     assert calls[1]["indices"].tolist() == [3, 1], "the first call's draw is reused"
-    assert [e.explained_targets[0] for e in result] == [2, 0]
+    assert [k for k, _ in result] == [2, 0]
+    assert [e.explained_targets[0] for _, e in result] == [2, 0]
 
+    # One folder per class, named by its index and name; nothing at the top.
     save_to = tmp_path / "explanations" / "explanations_integrated_gradients"
-    stacked = np.load(save_to / "exp_values.npy")
-    assert stacked.shape == (2, 2, 1, 4)
-    assert stacked[:, 0, 0, 0].tolist() == [2.0, 0.0]
-    assert json.loads((save_to / "targets.json").read_text()) == ["3", "1"]
+    assert sorted(p.name for p in save_to.iterdir()) == ["0_1", "2_3"]
+    assert np.load(save_to / "2_3" / "exp_values.npy")[0, 0, 0] == 2.0
+    assert np.load(save_to / "0_1" / "indices.npy").tolist() == [3, 1]
+    assert (save_to / "0_1" / "labels.json").exists()
 
 
 @pytest.mark.unit
@@ -527,3 +531,24 @@ def test_a_configured_fs_is_kept_and_no_rate_changes_nothing():
     plain = FrequencyExplainer(base=IntegratedGradientsExplainer())
     runner_explain._fill_sampling_rate(plain, None)
     assert plain.transform.fs is None
+
+
+@pytest.mark.unit
+def test_an_explanation_out_of_its_place_raises(tmp_path, monkeypatch):
+    # The runner names, seeds and saves a part by its position, so an explanation
+    # of another class there would be scored and filed under the wrong name.
+    exp = _make_explanation(_NamedEncoder())
+    exp.explained_targets = np.array([1, 1])
+    _patch_recorder(monkeypatch, exp)
+    cfg = _explainer_config("index", target="all")
+    cfg["samples"]["indices"] = [0, 2]
+
+    with pytest.raises(RuntimeError, match="place of class 0"):
+        runner_explain._generate_explanation(
+            model=object(),
+            data=np.zeros((4, 1, 4), dtype=np.float32),
+            labels=np.array([0, 1, 0, 1]),
+            encoder=_NamedEncoder(),
+            config={"results_rel_path": tmp_path},
+            explainer_config=cfg,
+        )

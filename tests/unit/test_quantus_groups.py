@@ -61,7 +61,7 @@ def _explanation(method, params, data, labels, model):
         encoder=None,
         targets="label",
         device="cpu",
-    )
+    )[0]
 
 
 # ── the table ─────────────────────────────────────────────────────────────────
@@ -391,7 +391,7 @@ def test_a_misclassified_sample_is_scored_on_the_predicted_class(_recording_metr
         encoder=None,
         targets="predicted",
         device="cpu",
-    )
+    )[0]
 
     evaluate(QuantusEvaluator(_RecordingMetric), model, exp, data)
 
@@ -410,7 +410,7 @@ def test_labels_passed_explicitly_win(_recording_metric):
 
 
 @pytest.mark.unit
-def test_an_unsplit_multi_target_stack_needs_labels(_recording_metric):
+def test_an_explanation_without_its_explained_class_needs_labels(_recording_metric):
     data = np.random.default_rng(2).standard_normal((2, 1, 8)).astype(np.float32)
     model = _always_class_one(8)
     exp = _get_explanation(
@@ -421,7 +421,8 @@ def test_an_unsplit_multi_target_stack_needs_labels(_recording_metric):
         encoder=None,
         targets="all",
         device="cpu",
-    )
+    )[0]
+    exp.explained_targets = None
 
-    with pytest.raises(ValueError, match="for_target"):
+    with pytest.raises(ValueError, match="records none"):
         evaluate(QuantusEvaluator(_RecordingMetric), model, exp, data)

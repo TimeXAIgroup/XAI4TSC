@@ -83,7 +83,7 @@ def setup():
         targets="label",
         orig_indices=np.arange(4),
         device="cpu",
-    )
+    )[0]
     return model, exp
 
 
@@ -124,7 +124,7 @@ def test_closure_leaves_the_stored_explainer_unchanged():
         targets="label",
         orig_indices=np.arange(4),
         device="cpu",
-    )
+    )[0]
     f = QuantusEvaluator._make_explain_func(exp, "cpu")
     f(model, exp.data, labels)
     f(model, exp.data, labels)
@@ -345,7 +345,7 @@ def _stochastic_exp(explainer: ExplainerBase):
         targets="label",
         orig_indices=np.arange(4),
         device="cpu",
-    )
+    )[0]
     return model, exp
 
 
@@ -460,7 +460,7 @@ def _scaled_explanation(call_params):
         targets="label",
         orig_indices=np.arange(4),
         device="cpu",
-    )
+    )[0]
 
 
 @pytest.mark.unit
@@ -535,7 +535,7 @@ def test_closure_warns_on_other_explain_func_kwargs(caplog):
 def test_multi_target_forwards_call_params_on_every_class():
     """The targets="all" loop calls explain() once per class; each must get them."""
     labels = np.array([0, 1, 0, 1])
-    exp = _get_explanation(
+    exps = _get_explanation(
         explainer=_Scaling(),
         model=_Tiny().eval(),
         data=np.zeros((4, 1, 24), dtype=np.float32),
@@ -547,5 +547,6 @@ def test_multi_target_forwards_call_params_on_every_class():
         device="cpu",
     )
 
-    assert exp.exp_values.shape == (2, 4, 1, 24)
-    assert np.allclose(exp.exp_values, 3.0)
+    assert len(exps) == 2
+    assert all(np.allclose(e.exp_values, 3.0) for e in exps)
+    assert all(e.explainer_call_params == {"scale": 3} for e in exps)

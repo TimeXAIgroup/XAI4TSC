@@ -250,7 +250,15 @@ class PerturbationEvaluator(EvaluatorBase, ABC):
         -------
         list
             Per-sample perturbation curves, or per-sample AOC scores.
+
+        Raises
+        ------
+        NotScorableError
+            If the explanation has no rows.
         """
+        from .evaluate import _require_rows
+
+        _require_rows(explanation, self.metric_name or type(self).__name__)
         transform, a_batch = self._transform_and_attribution(explanation)
         return _perturbation_curve(
             model,

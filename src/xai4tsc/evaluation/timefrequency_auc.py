@@ -122,15 +122,16 @@ class TimeFrequencyAUCEvaluator(EvaluatorBase):
         Raises
         ------
         NotScorableError
-            If there is no ground-truth metadata.
+            If the explanation has no rows, or there is no ground-truth metadata.
         """
+        from .evaluate import NotScorableError, _require_rows
+
+        _require_rows(explanation, self.metric_name or type(self).__name__)
         transform = (
             self.transform if self.transform is not None else explanation.transform
         )
         metadata = self.metadata if self.metadata is not None else explanation.metadata
         if not metadata:
-            from .evaluate import NotScorableError
-
             raise NotScorableError(
                 "ground_truth",
                 "it scores the attribution against the dataset's ground-truth "

@@ -12,7 +12,6 @@ from xai4tsc.evaluation.frequency_evaluate import FrequencyEvaluator
 from xai4tsc.evaluation.timefrequency_perturbation import TimeFrequencyEvaluator
 from xai4tsc.models.models import MODELS
 from xai4tsc.utils import FourierTransform, STFTransform
-from xai4tsc.xai import is_multi_target
 from xai4tsc.xai.explain import EXPLAINERS, generate_explanation
 from xai4tsc.xai.feature_attribution import (
     IntegratedGradientsExplainer,
@@ -110,7 +109,7 @@ def test_lstm_trains_predicts_and_is_attributable(split_dataset, tmp_path):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(exp.exp_values))
 
@@ -158,7 +157,7 @@ def test_patchtst_trains_predicts_and_is_attributable(split_dataset, tmp_path):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(exp.exp_values))
 
@@ -203,7 +202,7 @@ def test_xlstm_trains_predicts_and_is_attributable(split_dataset, tmp_path):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(exp.exp_values))
 
@@ -222,7 +221,7 @@ def test_explanation_shape_and_validity(trained_model, split_dataset):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert not np.any(np.isnan(exp.exp_values))
@@ -243,7 +242,7 @@ def test_evaluation_returns_score(trained_model, split_dataset):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     score = evaluate(
         QuantusEvaluator(
@@ -274,7 +273,7 @@ def test_explanation_target_modes(trained_model, split_dataset, targets):
     splits, encoder = split_dataset
     test_data, test_labels = splits[1][0], splits[1][1]
 
-    exp = generate_explanation(
+    exps = generate_explanation(
         explainer=IntegratedGradientsExplainer(),
         model=trained_model,
         data=test_data,
@@ -285,16 +284,11 @@ def test_explanation_target_modes(trained_model, split_dataset, targets):
         device="cpu",
     )
 
-    if targets == "all":
-        # One attribution per class: (n_classes, n_samples, C, T).
-        n_classes = len(encoder.classes_)
-        assert exp.exp_values.ndim == 4
-        assert exp.exp_values.shape == (n_classes, *test_data[[0, 1]].shape)
-        assert is_multi_target(exp) is True
-    else:
+    # One explanation per class under "all", else one whose class varies.
+    assert len(exps) == (len(encoder.classes_) if targets == "all" else 1)
+    for exp in exps:
         assert exp.exp_values.shape == test_data[[0, 1]].shape
-        assert is_multi_target(exp) is False
-    assert np.all(np.isfinite(exp.exp_values))
+        assert np.all(np.isfinite(exp.exp_values))
 
 
 @pytest.mark.integration
@@ -359,7 +353,7 @@ def test_all_explainers_produce_valid_attributions(
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(exp.exp_values))
@@ -425,7 +419,7 @@ def test_freq_explainers_produce_valid_attributions(
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     assert exp.explanation_domain.value == expected_domain
     assert exp.exp_values.shape[0] == 2  # two samples explained
@@ -476,7 +470,7 @@ def test_freq_metric_end_to_end(trained_model, split_dataset, method, params, me
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
     result = np.asarray(
         evaluate(
             metric(features_in_step=5),
@@ -548,7 +542,7 @@ def test_integrated_gradients_param_branches(trained_model, split_dataset):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(exp.exp_values))
@@ -568,7 +562,7 @@ def test_occlusion_window_and_strides(trained_model, split_dataset):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(exp.exp_values))
@@ -596,7 +590,7 @@ def test_custom_explainer(trained_model, split_dataset):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert not np.any(np.isnan(exp.exp_values))

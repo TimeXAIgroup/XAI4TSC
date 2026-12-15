@@ -50,7 +50,7 @@ def _explain(method, params, data_domain):
         targets="label",
         device="cpu",
         data_domain=data_domain,
-    )
+    )[0]
 
 
 # ── the string spelling ───────────────────────────────────────────────────────

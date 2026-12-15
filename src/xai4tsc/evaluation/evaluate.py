@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-Obstacle = Literal["domain", "backend", "ground_truth"]
+Obstacle = Literal["no_targets", "domain", "backend", "ground_truth"]
 """Why an evaluator cannot score an explanation, see :class:`NotScorableError`."""
 
 
@@ -40,7 +40,9 @@ class NotScorableError(ValueError):
     Parameters
     ----------
     reason : Obstacle
-        ``"domain"`` (the explanation is in a domain the metric cannot score),
+        ``"no_targets"`` (the explanation has no rows: no explained sample carries
+        its class), ``"domain"`` (the explanation is in a domain the metric cannot
+        score),
         ``"backend"`` (the metric's library cannot handle a time series), or
         ``"ground_truth"`` (the metric needs ground-truth regions the explained
         samples do not have).
@@ -64,13 +66,35 @@ class NotScorableError(ValueError):
         self.detail = detail
 
 
+def _require_rows(explanation: Explanation, what: str) -> None:
+    """
+    Raise if *explanation* has no rows, i.e. no explained sample carries its class.
+
+    Parameters
+    ----------
+    explanation : Explanation
+        The explanation about to be scored or plotted.
+    what : str
+        Who is asking (a metric's name, or ``"plot_exp"``), for the message.
+
+    Raises
+    ------
+    NotScorableError
+        With reason ``"no_targets"``.
+    """
+    if len(explanation.exp_values) == 0:
+        raise NotScorableError(
+            "no_targets", "no explained sample carries this target", what
+        )
+
+
 def check_scorable(evaluator: EvaluatorBase, explanation: Explanation) -> None:
     """
     Raise if *evaluator* cannot score *explanation*; return ``None`` if it can.
 
     The checks run in a fixed order, so an explanation failing several always
-    reports the same reason: the explanation domain, then the metric's backend,
-    then ground truth.
+    reports the same reason: rows to score, then the explanation domain, then the
+    metric's backend, then ground truth.
 
     Parameters
     ----------
@@ -85,6 +109,7 @@ def check_scorable(evaluator: EvaluatorBase, explanation: Explanation) -> None:
         With the first reason that applies.
     """
     metric = evaluator.metric_name or type(evaluator).__name__
+    _require_rows(explanation, metric)
     required = required_domains_for(evaluator, explanation.data_domain)
     if required and explanation.explanation_domain not in required:
         domains = sorted(d.value for d in required)
@@ -153,13 +178,11 @@ def evaluate(
         If *evaluator* is not an :class:`~xai4tsc.evaluation.base.EvaluatorBase`
         instance, e.g. a metric's display name.
     NotScorableError
-        If the evaluator cannot score this explanation (wrong domain, a backend
-        that cannot handle a series, or no ground truth); see
+        If the evaluator cannot score this explanation (no rows, wrong domain, a
+        backend that cannot handle a series, or no ground truth); see
         :func:`check_scorable`.
     ValueError
-        If *labels* is not given and the explanation records no explained class,
-        e.g. a multi-target stack not yet split with
-        :meth:`~xai4tsc.xai.Explanation.for_target`.
+        If *labels* is not given and the explanation records no explained class.
     """
     if not isinstance(evaluator, EvaluatorBase):
         raise TypeError(
@@ -174,8 +197,7 @@ def evaluate(
     if labels is None:
         raise ValueError(
             "evaluate() scores each sample on the class its attribution explains, "
-            "and this explanation records none: split a multi-target explanation "
-            "with explanation.for_target(k) first, or pass labels."
+            "and this explanation records none; pass labels."
         )
 
     model.eval()
@@ -226,7 +248,7 @@ def ground_truth_missing(
     region of a real recording is not known — so this is an ordinary unmet
     requirement rather than a failure, and the caller is expected to skip and say
     so. A sample counts only if it has a region for the class its attribution
-    explains, so one target of a multi-label stack can be unscorable while another
+    explains, so the explanation of one class can be unscorable while another's
     is not.
 
     Parameters

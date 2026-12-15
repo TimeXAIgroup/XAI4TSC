@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from xai4tsc.data.base import class_names, decode_labels
-from xai4tsc.utils.utils import dict_to_args
+from xai4tsc.utils.utils import _filename_slug, dict_to_args
 from xai4tsc.xai.explain import _class_label, generate_explanation
 
 from .lookups import EXPLAINERS, build_perturb_func, build_transform
@@ -253,7 +253,7 @@ def _generate_explanation(
     seed: int | None = None,
     batch_size: int | None = None,
     sampling_rate: float | None = None,
-) -> Explanation | list[Explanation]:
+) -> list[tuple[int | None, Explanation]]:
     """
     Runner wrapper: unpacks config dicts and delegates to generate_explanation().
 
@@ -313,9 +313,18 @@ def _generate_explanation(
 
     Returns
     -------
-    Explanation or list of Explanation
-        The explanation, or for a ``target`` list one single-target explanation
-        per listed class, in the configured order and over the same samples.
+    list of (int or None, Explanation)
+        Each explanation the package returned with the class it explains: the
+        class index for one explained class at a time (a ``target`` list, in the
+        configured order and over the same samples; ``"all"``; ``"predicted"`` /
+        ``"label"`` on per-output labels), ``None`` for ``"predicted"`` /
+        ``"label"`` on single-label data, where the class varies per sample.
+
+    Raises
+    ------
+    RuntimeError
+        If a named, non-empty explanation explains another class than its
+        position says, i.e. the package broke its order contract.
 
     Notes
     -----
@@ -370,52 +379,67 @@ def _generate_explanation(
     }
     target = explainer_config["target"]
     if isinstance(target, str):
-        explanation = generate_explanation(targets=target, **common, **selection)
+        explanations = generate_explanation(targets=target, **common, **selection)
+        # The class of position i follows from the request and the label rank
+        # (1-D: class indices, 2-D: one column per output).
+        named = target == "all" or np.ndim(labels) > 1
+        classes = list(range(len(explanations))) if named else [None]
     else:
+        classes = _resolve_targets(target, encoder)
         explanations = []
-        for k in _resolve_targets(target, encoder):
-            explanations.append(generate_explanation(targets=k, **common, **selection))
+        for k in classes:
+            (explanation,) = generate_explanation(targets=k, **common, **selection)
+            explanations.append(explanation)
             # Every class explains the samples the first one drew.
             selection = {"indices": explanations[0].indices}
-        explanation = explanations[0]
+    explained = list(zip(classes, explanations, strict=True))
+    for k, explanation in explained:
+        if k is not None and not np.all(explanation.explained_targets == k):
+            raise RuntimeError(
+                f"The explanation at the place of class {k} explains "
+                f"{sorted(set(explanation.explained_targets.tolist()))}."
+            )
 
     if explainer_config["save_exp_values"]:
-        explanation_dir.mkdir(parents=True, exist_ok=True)
-        # Stacked only here: without saving, the copy would be wasted memory.
-        np.save(
-            explanation_dir / "exp_values.npy",
-            explanation.exp_values
-            if isinstance(target, str)
-            else np.stack([e.exp_values for e in explanations]),
-        )
-        np.save(explanation_dir / "indices.npy", explanation.indices)
-        if not isinstance(target, str):
-            # The stack holds only the listed classes, so its leading axis is
-            # not the class index as under "all"; this names each slot.
-            names = [_class_name(encoder, e.explained_targets[0]) for e in explanations]
-            with open(explanation_dir / "targets.json", "w") as f:
-                json.dump(names, f)
-        if explanation.target_mask is not None:
-            # Without it the stack is uninterpretable: it holds an attribution
-            # for every (target, sample) pair, and only the mask says which of
-            # them the sample actually carries.
-            np.save(
-                explanation_dir / "target_mask.npy",
-                np.asarray(explanation.target_mask),
-            )
-        if np.ndim(explanation.labels) > 1:
-            # A multi-hot row already is the stored label, as in save_splits().
-            decoded_labels = np.asarray(explanation.labels)
-        else:
-            try:
-                decoded_labels = decode_labels(explanation.encoder, explanation.labels)
-            except Exception:
-                decoded_labels = explanation.labels
-        with open(explanation_dir / "labels.json", "w") as f:
-            json.dump(decoded_labels.tolist(), f)
+        for k, explanation in explained:
+            # A class no explained sample carries has nothing to save.
+            if len(explanation.exp_values):
+                folder = (
+                    explanation_dir
+                    if k is None
+                    else explanation_dir
+                    / f"{k}_{_filename_slug(_class_name(encoder, k), '?')}"
+                )
+                _save_explanation(folder, explanation)
         logger.info("Explanation values saved to %s", explanation_dir)
 
-    return explanation if isinstance(target, str) else explanations
+    return explained
+
+
+def _save_explanation(folder: Path, explanation: Explanation) -> None:
+    """
+    Write an explanation's attributions, indices and labels into *folder*.
+
+    Parameters
+    ----------
+    folder : Path
+        Target folder, created if missing.
+    explanation : Explanation
+        A non-empty explanation.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    np.save(folder / "exp_values.npy", explanation.exp_values)
+    np.save(folder / "indices.npy", explanation.indices)
+    if np.ndim(explanation.labels) > 1:
+        # A multi-hot row already is the stored label, as in save_splits().
+        decoded_labels = np.asarray(explanation.labels)
+    else:
+        try:
+            decoded_labels = decode_labels(explanation.encoder, explanation.labels)
+        except Exception:
+            decoded_labels = explanation.labels
+    with open(folder / "labels.json", "w") as f:
+        json.dump(decoded_labels.tolist(), f)
 
 
 def _class_name(encoder: object, index: int) -> str:

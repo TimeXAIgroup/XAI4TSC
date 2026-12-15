@@ -1481,7 +1481,7 @@ def test_a_logged_result_replays_through_the_whole_pipeline(
             n_samples=3,
             prng=resolve_rng(samples_seed),
             device="cpu",
-        )
+        )[0]
 
     explanation = explain(seeds[("explainer", "TSHAP")], seeds[("samples", "GunPoint")])
     saved = run_dir / "explanations" / "explanations_TSHAP"
@@ -1695,14 +1695,54 @@ def test_a_target_list_scores_like_those_targets_of_all(tmp_path, monkeypatch):
             # The configured order, an int as an index and a name as a name.
             assert list(df["target"]) == ["19Hz", "7Hz"]
             exp_dir = next(experiment_dir.glob("**/explanations_FreqRISE"))
-            assert json.loads((exp_dir / "targets.json").read_text()) == [
-                "19Hz",
-                "7Hz",
+            # One folder per listed class, each over the samples it explained.
+            assert sorted(p.name for p in exp_dir.iterdir() if p.is_dir()) == [
+                "0_7Hz",
+                "1_19Hz",
             ]
-            assert np.load(exp_dir / "exp_values.npy").shape[:2] == (2, 6)
+            assert np.load(exp_dir / "1_19Hz" / "exp_values.npy").shape[0] == 6
 
     # Same samples, same per-class seed, same draws: the same numbers.
     assert scores["list"] == {k: scores["all"][k] for k in ("19Hz", "7Hz")}
+
+
+@pytest.mark.integration
+def test_skip_rows_per_request_and_per_class(tmp_path, monkeypatch):
+    """A shared obstacle is one row; a class nobody carries is a row of its own."""
+    monkeypatch.chdir(Path(__file__).parent.parent.parent)
+    cache_root = Path(os.environ.get("XAI4TSC_TEST_CACHE", "./tests/cache"))
+
+    def rows(name, target, **explanation_settings):
+        results_rel = f"tests/_runner_skip_rows_{name}"
+        config = _multi_label_config(cache_root, results_rel, target)
+        config["explanation_config"]["default_settings"].update(explanation_settings)
+        # FreqRISE explains in the frequency domain, which Relevance Rank
+        # Accuracy (time domain) cannot score for any class; Integrated Gradients
+        # is there so the config check finds an explainer the metric can score.
+        config["evaluation_config"]["metrics"].append(
+            {"metric": "Relevance Rank Accuracy"}
+        )
+        config["explanation_config"]["explainers"].append(
+            {"explainer": "Integrated_Gradients"}
+        )
+        assert main(str(_write_config(config, tmp_path))) == 0
+        df = pd.read_csv(_experiment_dir(results_rel) / "metrics.csv")
+        df = df[df["explainer"] == "FreqRISE"]
+        return {
+            m: list(zip(g["target"].fillna(""), g["status"], strict=True))
+            for m, g in df.groupby("metric")
+        }
+
+    listed = rows("list", ["19Hz", 0])
+    assert listed["Relevance Rank Accuracy"] == [("", "skipped-domain")]
+    assert listed["Time-Frequency AUC"] == [("19Hz", "ok"), ("7Hz", "ok")]
+
+    # No output reaches this threshold, so every class is empty: one row each.
+    nothing = rows("none_predicted", "predicted", threshold=0.9999)
+    for metric in ("Relevance Rank Accuracy", "Time-Frequency AUC"):
+        assert nothing[metric] == [
+            (k, "skipped-no-targets") for k in ("7Hz", "19Hz", "37Hz")
+        ]
 
 
 @pytest.mark.integration

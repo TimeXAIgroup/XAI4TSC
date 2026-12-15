@@ -37,7 +37,7 @@ def test_tshap_centroid_background_end_to_end(trained_model, split_dataset):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     assert exp.exp_values.shape == test_data[[0, 1]].shape
     assert np.all(np.isfinite(exp.exp_values))
@@ -66,7 +66,7 @@ def test_tshap_roi_and_per_channel_run(trained_model, split_dataset):
             encoder=encoder,
             indices=[0, 1],
             device="cpu",
-        )
+        )[0]
         assert exp.exp_values.shape == test_data[[0, 1]].shape
         assert np.all(np.isfinite(exp.exp_values))
 
@@ -85,7 +85,7 @@ def test_tshap_consumable_by_quantus_metric(trained_model, split_dataset):
         encoder=encoder,
         indices=[0, 1],
         device="cpu",
-    )
+    )[0]
 
     # Quantus guards reject degenerate-sign attributions (e.g. all-negative)
     # before applying its own ``abs``. TSHAP relevance can be all-negative for a
@@ -136,7 +136,7 @@ def test_tshap_through_runner_adapter(trained_model, split_dataset, tmp_path):
         },
     }
 
-    explanation = runner_explain._generate_explanation(
+    ((_, explanation),) = runner_explain._generate_explanation(
         model=trained_model,
         data=test_data,
         labels=test_labels,

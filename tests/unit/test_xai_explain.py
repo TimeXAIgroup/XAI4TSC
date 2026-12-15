@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from xai4tsc.xai import DataType, Explanation, SignExplainer
+from xai4tsc.xai import DataType, SignExplainer
 from xai4tsc.xai import explain as xai_explain
 from xai4tsc.xai.base import ExplainerBase
 from xai4tsc.xai.explain import (
@@ -273,9 +273,9 @@ def test_sign_wrapper_inherits_base_data_applicability():
 
 # ── targets under a per-output (2-D) label encoding ───────────────────────────
 
-# A 2-D target is one column per model output, where a prediction is a SET of
-# labels. So all three modes stack one attribution per output and differ only in
-# the mask saying which apply. Before this, "label" argmaxed the multi-hot row
+# A 2-D target is one column per model output, where a prediction is a set of
+# labels. So "label" and "predicted" explain each output on the samples carrying
+# it, one explanation per output. Before this, "label" argmaxed the multi-hot row
 # and explained only its first active output, and "predicted" argmaxed a softmax
 # over outputs that do not compete - both silent.
 
@@ -332,36 +332,33 @@ def _explain(monkeypatch, labels, targets, model=None, **kwargs):
 
 
 @pytest.mark.unit
-def test_label_targets_stack_every_output_and_mask_the_ones_present():
-    # The stack is rectangular - one attribution per (output, sample) - and the
-    # mask says which of them mean anything. A ragged array could not hold it,
-    # and flattening would break the rule that a row lines up with `indices`.
+def test_label_targets_explain_each_output_on_the_samples_carrying_it():
+    # One explanation per output, position k is output k, and each explains
+    # only the samples that carry it: one pass each, no attribution thrown away.
     labels = np.array([[1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 0, 0]])
-    exp, _ = _explain(pytest.MonkeyPatch(), labels, "label")
+    exps, recorded = _explain(pytest.MonkeyPatch(), labels, "label")
 
-    assert exp.exp_values.shape == (3, 4, 1, 4)
-    np.testing.assert_array_equal(exp.target_mask, labels.astype(bool).T)
-    # Sample 3 carries nothing, so no output is scored on it.
-    assert not exp.target_mask[:, 3].any()
-    # Output 0 applies to samples 0 and 2.
-    np.testing.assert_array_equal(
-        exp.rows_for_target(0), np.array([True, False, True, False])
-    )
+    assert [e.indices.tolist() for e in exps] == [[0, 2], [0], [1, 2]]
+    assert recorded["targets"] == [[0, 0], [1], [2, 2]]
+    assert [e.explained_targets.tolist() for e in exps] == [[0, 0], [1], [2, 2]]
+    assert [e.exp_values.shape for e in exps] == [(2, 1, 4), (1, 1, 4), (2, 1, 4)]
+    # Every per-sample field is cut alike.
+    np.testing.assert_array_equal(exps[2].labels, labels[[1, 2]])
 
 
 @pytest.mark.unit
-def test_predicted_targets_mask_by_the_per_output_threshold():
+def test_predicted_targets_explain_the_outputs_over_the_threshold():
     # Independent sigmoids, not a competitive argmax: a sample can be explained
-    # for several outputs or for none.
+    # for several outputs or for none, and an output nobody carries gets an
+    # empty explanation in its place but no pass.
     labels = np.array([[1, 0, 0], [0, 1, 1]])
     model = _FixedProbs([[5.0, -5.0, 5.0], [-5.0, -5.0, -5.0]])
 
-    exp, _ = _explain(pytest.MonkeyPatch(), labels, "predicted", model=model)
+    exps, recorded = _explain(pytest.MonkeyPatch(), labels, "predicted", model=model)
 
-    # Row 0: outputs 0 and 2 over 0.5. Row 1: none of them.
-    np.testing.assert_array_equal(
-        exp.target_mask, np.array([[True, False], [False, False], [True, False]])
-    )
+    assert [e.indices.tolist() for e in exps] == [[0], [], [0]]
+    assert len(exps[1].exp_values) == 0
+    assert recorded["targets"] == [[0], [2]]
 
 
 @pytest.mark.unit
@@ -373,64 +370,32 @@ def test_the_threshold_decides_which_outputs_are_explained():
     lenient, _ = _explain(
         pytest.MonkeyPatch(), labels, "predicted", model=model, threshold=0.5
     )
-    strict, _ = _explain(
+    strict, recorded = _explain(
         pytest.MonkeyPatch(), labels, "predicted", model=model, threshold=0.9
     )
 
-    assert lenient.target_mask.all()
-    assert not strict.target_mask.any()
+    assert all(len(e.indices) == 1 for e in lenient)
+    assert all(len(e.indices) == 0 for e in strict)
+    assert recorded["targets"] == []
 
 
 @pytest.mark.unit
-def test_all_targets_leave_every_row_applicable():
-    # Under "all" there is nothing to mask: every output is explained for every
-    # sample, which is what rows_for_target returns without a mask.
+def test_all_targets_explain_every_output_for_every_sample():
     labels = np.array([[1, 0, 0], [0, 1, 0]])
-    exp, _ = _explain(pytest.MonkeyPatch(), labels, "all")
+    exps, recorded = _explain(pytest.MonkeyPatch(), labels, "all")
 
-    assert exp.target_mask is None
-    assert exp.rows_for_target(1).all()
-
-
-@pytest.mark.unit
-def test_every_output_is_explained_as_its_own_captum_target():
-    # Captum selects output unit j with target=j, so the stack is built by
-    # asking for each one in turn rather than by reinterpreting one attribution.
-    labels = np.array([[1, 1, 0], [0, 0, 1]])
-    _, recorded = _explain(pytest.MonkeyPatch(), labels, "label")
-
+    assert [e.indices.tolist() for e in exps] == [[0, 1]] * 3
     assert recorded["targets"] == [[0, 0], [1, 1], [2, 2]]
 
 
 @pytest.mark.unit
-def test_a_mask_that_does_not_match_the_stack_raises():
-    # The mask is only useful while it lines up with the stack; drifted, it
-    # would score one output's attributions against another's samples.
-    exp = Explanation(
-        explainer="x",
-        explanation_type="feature_attribution",
-        exp_values=np.zeros((3, 4, 1, 8), dtype=np.float32),
-        data=np.zeros((4, 1, 8), dtype=np.float32),
-        labels=np.zeros((4, 3), dtype=np.int64),
-        indices=np.arange(4),
-        encoder=_StubEncoder(),
-        meta=None,
-    )
-    exp.target_mask = np.ones((3, 5), dtype=bool)
-    with pytest.raises(ValueError, match="target_mask has shape"):
-        exp.validate_target_mask()
-
-
-@pytest.mark.unit
 def test_label_targets_pass_1d_class_indices_through_unchanged():
-    # The regression guard: the single-label path is what every shipped config
-    # uses and it must be untouched by any of the above - one attribution per
-    # sample, no stack, no mask.
-    exp, recorded = _explain(pytest.MonkeyPatch(), np.array([2, 0, 1]), "label")
+    # The single-label path is what every shipped config uses: one explanation,
+    # one attribution per sample, the class varying per sample.
+    (exp,), recorded = _explain(pytest.MonkeyPatch(), np.array([2, 0, 1]), "label")
 
     assert recorded["targets"] == [[2, 0, 1]]
     assert exp.exp_values.shape == (3, 1, 4)
-    assert exp.target_mask is None
     assert exp.explained_targets.tolist() == [2, 0, 1]
 
 
@@ -439,7 +404,7 @@ def test_without_an_encoder_the_model_output_width_is_the_class_count(monkeypatc
     explainer, recorded = _recording_explainer(monkeypatch)
     model = _FixedProbs([[1.0, 2.0, 3.0, 4.0]] * 2)
     model.output_activation = "softmax"
-    exp = _get_explanation(
+    exps = _get_explanation(
         explainer=explainer,
         model=model,
         data=np.zeros((2, 1, 4), dtype=np.float32),
@@ -447,7 +412,7 @@ def test_without_an_encoder_the_model_output_width_is_the_class_count(monkeypatc
         encoder=None,
         targets="all",
     )
-    assert exp.exp_values.shape[0] == 4
+    assert len(exps) == 4
     assert len(recorded["targets"]) == 4
 
 
@@ -456,7 +421,7 @@ def test_without_labels_a_sigmoid_head_is_explained_per_output(monkeypatch):
     # Argmaxing independent sigmoids would explain one label per sample.
     explainer, _ = _recording_explainer(monkeypatch)
     model = _FixedProbs([[5.0, -5.0, 5.0]])
-    exp = _get_explanation(
+    exps = _get_explanation(
         explainer=explainer,
         model=model,
         data=np.zeros((1, 1, 4), dtype=np.float32),
@@ -464,7 +429,7 @@ def test_without_labels_a_sigmoid_head_is_explained_per_output(monkeypatch):
         encoder=None,
         targets="predicted",
     )
-    np.testing.assert_array_equal(exp.target_mask, np.array([[True], [False], [True]]))
+    assert [e.indices.tolist() for e in exps] == [[0], [], [0]]
 
 
 class _ZeroExplainer(ExplainerBase):
@@ -492,7 +457,7 @@ def test_predicted_targets_are_queried_in_batches(monkeypatch, per_output):
         return real(model, data, batch_size)
 
     def run(batch_size):
-        return generate_explanation(
+        exps = generate_explanation(
             _ZeroExplainer(),
             model,
             data,
@@ -500,18 +465,14 @@ def test_predicted_targets_are_queried_in_batches(monkeypatch, per_output):
             indices=list(range(10)),
             batch_size=batch_size,
         )
+        return [(e.indices.tolist(), e.explained_targets.tolist()) for e in exps]
 
     one_pass = run(None)
     monkeypatch.setattr(xai_explain, "predict_probs", spy)
     batched = run(3)
 
     assert 3 in seen
-    if per_output:
-        np.testing.assert_array_equal(batched.target_mask, one_pass.target_mask)
-    else:
-        np.testing.assert_array_equal(
-            batched.explained_targets, one_pass.explained_targets
-        )
+    assert batched == one_pass
 
 
 # ── targets as a fixed class index ────────────────────────────────────────────
@@ -524,15 +485,13 @@ def test_predicted_targets_are_queried_in_batches(monkeypatch, per_output):
     ids=["class_index", "per_output"],
 )
 def test_a_fixed_target_explains_that_output_for_every_sample(labels):
-    # One pass, not one per output, and never the per-output stack: output k is
-    # one attribution per sample whatever the encoding, the sample's label or
-    # the model's prediction.
-    exp, recorded = _explain(pytest.MonkeyPatch(), labels, 2)
+    # One pass, not one per output: output k is one attribution per sample
+    # whatever the encoding, the sample's label or the model's prediction.
+    (exp,), recorded = _explain(pytest.MonkeyPatch(), labels, 2)
 
     assert recorded["targets"] == [[2, 2, 2, 2]]
     assert exp.exp_values.shape == (4, 1, 4)
     assert exp.explained_targets.tolist() == [2, 2, 2, 2]
-    assert exp.target_mask is None
 
 
 @pytest.mark.unit

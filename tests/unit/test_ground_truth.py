@@ -396,7 +396,7 @@ def localisation_setup():
         targets="label",
         orig_indices=np.arange(4),
         device="cpu",
-    )
+    )[0]
     return model, exp
 
 
@@ -771,7 +771,7 @@ def multichannel_setup():
         targets="label",
         orig_indices=np.arange(2),
         device="cpu",
-    )
+    )[0]
     return model, exp
 
 

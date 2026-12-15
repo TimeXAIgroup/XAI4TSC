@@ -134,7 +134,7 @@ def test_frequency_wrapper_shape_is_fft_of_relevance():
         targets="label",
         device="cpu",
         orig_indices=np.arange(4),
-    )
+    )[0]
     assert exp.explanation_domain is Domain.FREQUENCY
     assert exp.exp_values.shape == data.shape  # full FFT keeps T
     assert np.iscomplexobj(exp.exp_values)
@@ -166,7 +166,7 @@ def test_timefrequency_wrapper_domain_and_shape():
         targets="label",
         device="cpu",
         orig_indices=np.arange(2),
-    )
+    )[0]
     assert exp.explanation_domain is Domain.TIME_FREQUENCY
     assert exp.exp_values.ndim == 4
 
@@ -217,7 +217,7 @@ def test_freqrise_fft_shape_and_domain():
         targets="label",
         device="cpu",
         orig_indices=np.arange(3),
-    )
+    )[0]
     assert exp.explanation_domain is Domain.FREQUENCY
     # one-sided rfft → T // 2 + 1 frequency bins, single channel.
     assert exp.exp_values.shape == (3, 1, 32 // 2 + 1)
@@ -245,8 +245,8 @@ def test_freqrise_stft_shape_domain_and_seed():
         device="cpu",
         orig_indices=np.arange(2),
     )
-    exp_a = _get_explanation(explainer=FreqRISEExplainer(**params), **common)
-    exp_b = _get_explanation(explainer=FreqRISEExplainer(**params), **common)
+    exp_a = _get_explanation(explainer=FreqRISEExplainer(**params), **common)[0]
+    exp_b = _get_explanation(explainer=FreqRISEExplainer(**params), **common)[0]
     assert exp_a.explanation_domain is Domain.TIME_FREQUENCY
     assert exp_a.exp_values.ndim == 4
     assert np.isfinite(exp_a.exp_values).all()

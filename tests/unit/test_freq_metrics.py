@@ -55,7 +55,7 @@ def _explain(method, params, data, labels, model):
         targets="label",
         device="cpu",
         orig_indices=np.arange(len(data)),
-    )
+    )[0]
 
 
 # ── RFFTransform (Step 0) ─────────────────────────────────────────────────────

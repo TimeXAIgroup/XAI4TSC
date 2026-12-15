@@ -335,13 +335,11 @@ explanation_config:
                             # An int is an output index, a string a class name as the
                             # `target` column of metrics.csv shows it; for classes named
                             # "1", "2", ... the index 1 is the class named "2".
-                            # exp_values.npy then stacks the listed classes in order,
-                            # and targets.json names each slot.
                             # Under a per-output encoding (encode: "multihot") a
-                            # prediction is a SET of labels, so all three stack one
-                            # attribution per output; "label" and "predicted" then mark
-                            # which outputs each sample is scored for - the labels it
-                            # carries, or those over `threshold`. Every metric then sees
+                            # prediction is a set of labels, so "label" and "predicted"
+                            # explain each output on the samples carrying it - the
+                            # labels a sample carries, or those over `threshold` - and
+                            # give one result row per output. Every metric then sees
                             # only the samples that carry the output it is scoring.
     threshold: 0.5          # decision threshold on a per-output probability. Read only
                             # for a per-output encoding with target: "predicted", where
@@ -357,7 +355,9 @@ explanation_config:
       type: "index"         # "index", "random", or "all" (every sample in the test split)
       indices: [0]          # Used when type = "index"
       count: 5              # Used when type = "random"
-    save_exp_values: false  # true = save exp_values, indices, labels as .npy
+    save_exp_values: false  # true = save exp_values.npy, indices.npy, labels.json; when
+                            # classes are explained one at a time (a list, "all", a
+                            # per-output encoding), one <index>_<class>/ folder each
   explainers:               # REQUIRED. List of {explainer: <name>, ...} entries.
                             # An entry's 'init_params' are the explainer's constructor
                             # arguments; each method's are listed below with the default the

@@ -16,7 +16,7 @@ from sklearn.preprocessing import LabelEncoder
 from torch import nn
 
 from xai4tsc.utils.perturbation import baseline_replacement
-from xai4tsc.xai import DataType, is_multi_target
+from xai4tsc.xai import DataType
 from xai4tsc.xai.explain import generate_explanation
 from xai4tsc.xai.feature_attribution import TSHAPExplainer
 
@@ -157,7 +157,7 @@ def test_output_shape_and_dtype():
 def test_targets_all_path_shape():
     data = np.random.default_rng(3).standard_normal((2, 1, 12)).astype(np.float32)
     encoder = LabelEncoder().fit(np.array([0, 1]))
-    exp = generate_explanation(
+    exps = generate_explanation(
         explainer=TSHAPExplainer(window_length=3, stride=1, perturb_baseline="black"),
         model=_SumModel(),
         data=data,
@@ -167,9 +167,8 @@ def test_targets_all_path_shape():
         encoder=encoder,
         device="cpu",
     )
-    # (n_classes, n_samples, C, T)
-    assert exp.exp_values.shape == (2, 2, 1, 12)
-    assert is_multi_target(exp) is True
+    # One per class, each (n_samples, C, T).
+    assert [e.exp_values.shape for e in exps] == [(2, 1, 12)] * 2
 
 
 @pytest.mark.unit

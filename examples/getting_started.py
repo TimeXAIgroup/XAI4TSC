@@ -67,8 +67,9 @@ def main(out_dir: str, cache_dir: str | None = None) -> dict:
         (test_data, test_labels), batch_size=32, class_names=class_names(encoder)
     )
 
-    # Generate explanations, available explainers are listed in xai4tsc.xai.EXPLAINERS
-    exp = generate_explanation(
+    # Generate explanations, available explainers are listed in xai4tsc.xai.EXPLAINERS.
+    # The list holds one explanation per explained class; the predicted class is one.
+    (exp,) = generate_explanation(
         explainer=IntegratedGradientsExplainer(),
         model=model,
         data=test_data,

@@ -36,7 +36,6 @@ from xai4tsc.models.base import ModelBase
 from xai4tsc.models.models import infer_init_params, load_model
 from xai4tsc.utils import resolve_rng
 from xai4tsc.utils.utils import _filename_slug, dict_to_args
-from xai4tsc.xai import is_multi_target
 
 from .cache import (
     get_dataset_cache_dir,
@@ -88,6 +87,7 @@ _SKIP_STATUS = {
     "domain": "skipped-domain",
     "backend": "skipped-unsupported",
     "ground_truth": "skipped-no-ground-truth",
+    "no_targets": "skipped-no-targets",
 }
 
 
@@ -461,7 +461,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
 
                     # Step 3: Generate explanations
                     for e_ind, explainer_config in enumerate(e_con["explainers"]):
-                        explanation = None
+                        explained = None
                         try:
                             # Log explanation generation. For wrapper methods
                             # show "WRAPPER-BASE" (e.g. SIGN-Integrated_Gradients).
@@ -485,7 +485,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                 explainer,
                             )
 
-                            explanation = _generate_explanation(
+                            explained = _generate_explanation(
                                 model=model_wrapper,
                                 data=test_data,
                                 labels=test_labels,
@@ -568,56 +568,49 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                     )
                                     continue
 
-                                try:
-                                    # A target list is checked per class below:
-                                    # one class can lack ground truth another has.
-                                    if not isinstance(explanation, list):
-                                        check_scorable(evaluator, explanation)
-                                except NotScorableError as exc:
-                                    logger.info(
-                                        "Skipping %s: %s.", metric_name, exc.detail
+                                # One part per row: the explanation of one class,
+                                # since averaging them would hide the per-class
+                                # spread that is the point of explaining each one.
+                                parts = [
+                                    (
+                                        "" if k is None else _class_name(encoder, k),
+                                        k,
+                                        part,
                                     )
-                                    metric_rows.append(
-                                        _result_row(
-                                            dataset_id,
-                                            model_id,
-                                            explainer,
-                                            metric_id,
-                                            _SKIP_STATUS[exc.reason],
-                                            seed=metric_seed,
-                                            detail=exc.detail,
+                                    for k, part in explained
+                                ]
+                                try:
+                                    # An obstacle every part with rows shares (domain,
+                                    # backend, no ground truth at all) is one row; one
+                                    # class lacking ground truth another has is a row
+                                    # of its own, written below.
+                                    obstacles = []
+                                    for _, _, part in parts:
+                                        if len(part.exp_values):
+                                            try:
+                                                check_scorable(evaluator, part)
+                                                obstacles.append(None)
+                                            except NotScorableError as exc:
+                                                obstacles.append(exc)
+                                    if obstacles and all(obstacles):
+                                        exc = obstacles[0]
+                                        logger.info(
+                                            "Skipping %s: %s.", metric_name, exc.detail
                                         )
-                                    )
-                                    continue
-                                try:
-                                    # One part per row: the explanation itself, or
-                                    # one per target of a multi-target stack, since
-                                    # averaging them would hide the per-target spread
-                                    # that is the point of explaining each one.
-                                    if isinstance(explanation, list):
-                                        # One explanation per listed class, each
-                                        # seeded as that class is under "all".
-                                        parts = []
-                                        for part in explanation:
-                                            k = int(part.explained_targets[0])
-                                            parts.append(
-                                                (_class_name(encoder, k), k, part)
+                                        metric_rows.append(
+                                            _result_row(
+                                                dataset_id,
+                                                model_id,
+                                                explainer,
+                                                metric_id,
+                                                _SKIP_STATUS[exc.reason],
+                                                seed=metric_seed,
+                                                detail=exc.detail,
                                             )
-                                    elif is_multi_target(explanation):
-                                        parts = [
-                                            (
-                                                _class_name(encoder, k),
-                                                k,
-                                                explanation.for_target(k),
-                                            )
-                                            for k in range(
-                                                explanation.exp_values.shape[0]
-                                            )
-                                        ]
-                                    else:
-                                        parts = [("", None, explanation)]
+                                        )
+                                        continue
                                     for target_label, class_idx, part in parts:
-                                        if part is None:
+                                        if not len(part.exp_values):
                                             metric_rows.append(
                                                 _result_row(
                                                     dataset_id,
@@ -756,7 +749,7 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                 model_config["model"],
                             )
                         finally:
-                            del explanation
+                            del explained
                             gc.collect()
                 except Exception as exc:
                     failed_models.append(f"{dataset_id}/{model_id}")

@@ -49,11 +49,12 @@ general:
                             #   model -> explainer -> metric), so a single result reproduces on
                             #   its own and does not depend on which entries ran before it.
                             #   Every derived seed is logged, and the metric seed is also
-                            #   recorded in the metrics.csv 'seed' column. The log is therefore
-                            #   enough on its own to replay one result through the package API
-                            #   rest. An explicit seed on an entry always wins over the derived
-                            #   one; seed: null on an entry opts that component out of seeding
-                            #   entirely.
+                            #   recorded in the metrics.csv 'seed' column (the only record of
+                            #   a per-class seed). The log and that row are therefore enough
+                            #   to replay one result through the package API; how: docs,
+                            #   Package > Reproducing a runner result. An explicit seed on an
+                            #   entry always wins over the derived one; seed: null on an entry
+                            #   opts that component out of seeding entirely.
   device: "use_available"   # "use_available" (the accelerator this torch build supports,
                             #   e.g. CUDA or MPS, if usable, else the CPU), "cpu", "cuda", "mps"
   allow_external_code: false  # allow loading model/explainer/metric classes from

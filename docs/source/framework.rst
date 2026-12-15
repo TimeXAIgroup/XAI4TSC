@@ -94,7 +94,9 @@ Getting Started
           region of its own accord
       * - ``seed``
         - The derived seed this result was computed with, so a row can be
-          reproduced from the row alone. Empty under ``reproducible: false``
+          reproduced from the row alone (see
+          :ref:`reproducing-a-runner-result`). Empty under
+          ``reproducible: false``
       * - ``status``
         - ``ok`` (a score was produced), ``nan`` (the metric ran but could not
           produce a number), ``error`` (the metric raised), ``skipped-domain``

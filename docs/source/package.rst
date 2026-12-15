@@ -328,6 +328,168 @@ more channels than timesteps. Pass it through ``call_params`` when calling
 ``softmax`` likewise follows ``model.output_activation`` unless given in
 ``call_params``.
 
+.. _reproducing-a-runner-result:
+
+Reproducing a runner result
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A runner result can be replayed with the package alone, from its run folder. The
+run's ``experiment.log`` holds the resolved configuration (every setting a result
+used, printed at the start of the run) and one line per derived seed::
+
+    Seed for split 'GunPoint' (#1): 3606688131
+
+``#1`` counts the config entries of that name. A seed is derived anew under every
+enclosing entry, so the same line, with another value, appears once per dataset,
+model or explainer above it. Read each seed where it belongs to one result only:
+
+================================  ===========================================  ==============================================================
+Seed                              Read it from                                 Where it goes
+================================  ===========================================  ==============================================================
+``dataset``                       the dataset's block of ``experiment.log``    reset the global streams (below) before loading the data
+``split``                         the dataset's block of ``experiment.log``    ``ds.split(..., rng=resolve_rng(seed))``
+``samples``                       the dataset's block of ``experiment.log``    ``generate_explanation(..., prng=resolve_rng(seed))``
+``model``                         the result's model log                       ``torch.manual_seed(seed)`` before constructing the model
+``training_shuffle``              the result's model log                       ``train_model(..., prng=np.random.default_rng(seed))``
+``explainer``                     the result's model log                       the explainer's ``seed``
+``metric``                        the ``seed`` column of the result's row      ``evaluate(..., seed=seed)``, after ``np.random.seed(seed)``
+================================  ===========================================  ==============================================================
+
+A dataset's block runs from its own ``dataset`` line to the next one. The model
+log is ``<dataset>/<model>/<dataset>_<model>.log`` in the run folder and holds only
+that model's seeds. The row in ``metrics.csv`` is the only place that names one
+metric seed: the log repeats a metric's line under every explainer, and for an
+explanation of several classes (a ``target`` of ``"all"`` or a list, or
+``"predicted"`` / ``"label"`` on multi-label data) each class is scored with a
+seed of its own, derived from the metric seed and recorded only in its row.
+:func:`~xai4tsc.generate_explanation` returns one explanation per class, in the
+order its docstring gives; the row's ``target`` names the class.
+
+Two stages draw from the process-global streams, which the package never reseeds:
+model initialisation draws from torch's, and a Quantus metric that adds noise
+draws from numpy's. The runner resets both at every stage boundary (dataset,
+model, explainer and metric, each with that stage's seed); a replay that does the
+same, as the example below does, cannot miss one.
+
+A synthetic dataset's own ``seed`` parameter, which drives its generation, is a
+setting, not a derived seed: read it from the configuration in the log.
+
+.. code-block:: python
+
+    import re
+    from pathlib import Path
+
+    import numpy as np
+    import pandas as pd
+    import quantus as q
+    import torch
+    from sklearn.preprocessing import LabelEncoder
+
+    from xai4tsc import FCN, QuantusEvaluator, evaluate, generate_explanation
+    from xai4tsc import resolve_rng
+    from xai4tsc.data import UcrUeaDataset
+    from xai4tsc.xai.feature_attribution import TSHAPExplainer
+
+    SEED_LINE = re.compile(r"Seed for (\w+) '(.+?)' \(#(\d+)\): (\d+)")
+
+
+    def read_seeds(text):
+        """Map (kind, name, occurrence) to the seed, for every seed line in text."""
+        return {(k, n, int(o)): int(s) for k, n, o, s in SEED_LINE.findall(text)}
+
+
+    def reset_globals(seed):
+        """Reset numpy's and torch's global streams, as the runner does."""
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+
+
+    run = Path("results/my_run/test_run_<timestamp>")
+    # One block per dataset entry, in config order; GunPoint is the first.
+    blocks = (run / "experiment.log").read_text().split("Seed for dataset ")[1:]
+    data_seeds = read_seeds("Seed for dataset " + blocks[0])
+    model_seeds = read_seeds((run / "GunPoint/FCN/GunPoint_FCN.log").read_text())
+    rows = pd.read_csv(run / "metrics.csv")
+    row = rows[
+        (rows.dataset == "GunPoint")
+        & (rows.model == "FCN")
+        & (rows.explainer == "TSHAP")
+        & (rows.metric == "Avg-Sensitivity")
+    ].iloc[0]
+
+    # Data: the split
+    reset_globals(data_seeds["dataset", "GunPoint", 1])
+    ds = UcrUeaDataset("GunPoint", cache_dir="cache/datasets")
+    splits, encoder = ds.split(
+        train_split=0.8,
+        val_split=0.1,
+        encoder=LabelEncoder(),
+        rng=resolve_rng(data_seeds["split", "GunPoint", 1]),
+    )
+    (train_x, train_y, _), (test_x, test_y, _), (val_x, val_y, _) = splits
+
+    # Model: weight initialisation and batch shuffling
+    reset_globals(model_seeds["model", "FCN", 1])
+    model = FCN(in_channels=1, num_classes=2).configure(
+        device="cpu", save_path="replay/model"
+    )
+    model.train_model(
+        (train_x, train_y),
+        (val_x, val_y),
+        epochs=2,
+        batch_size=8,
+        loss_func=torch.nn.CrossEntropyLoss(),
+        optimizer=torch.optim.Adam,
+        learn_rate=0.001,
+        patience=2,
+        save_best=True,
+        prng=np.random.default_rng(model_seeds["training_shuffle", "FCN", 1]),
+    )
+
+    # Samples and explainer: the explained subset and the explainer's draws
+    explainer_seed = model_seeds["explainer", "TSHAP", 1]
+    reset_globals(explainer_seed)
+    explanation = generate_explanation(
+        explainer=TSHAPExplainer(perturb_baseline="gaussian", seed=explainer_seed),
+        model=model,
+        data=test_x,
+        labels=test_y,
+        encoder=encoder,
+        targets="predicted",
+        n_samples=3,
+        prng=resolve_rng(data_seeds["samples", "GunPoint", 1]),
+        device="cpu",
+    )[0]
+
+    # Metric: its own draws, on the explained rows
+    metric_seed = int(row.seed)
+    reset_globals(metric_seed)
+    score = evaluate(
+        QuantusEvaluator(q.AvgSensitivity, nr_samples=5),
+        model=model,
+        explanation=explanation,
+        data=test_x[explanation.indices],
+        device="cpu",
+        seed=metric_seed,
+    )
+
+Every argument other than a seed (split fractions, training settings, explainer
+and metric parameters, the number of samples) is the one the configuration in
+the log shows; the values above are placeholders for them.
+``tests/integration/test_runner.py::test_a_logged_result_replays_through_the_whole_pipeline``
+runs this replay against a real run and compares every stage bit for bit.
+
+The replay matches the run exactly only on the same device and the same software
+versions (torch, CUDA, Quantus). On the CPU it is bit-identical; on a GPU only
+with deterministic kernels, which the runner switches on under
+``reproducible: true`` and a replay has to switch on the same way, before the
+first CUDA operation: set the environment variable
+``CUBLAS_WORKSPACE_CONFIG=:4096:8`` (without it cuBLAS raises in deterministic
+mode), then ``torch.use_deterministic_algorithms(True, warn_only=True)``
+(``warn_only`` as in the runner: an operation with no deterministic version warns
+instead of stopping the replay), ``torch.backends.cudnn.deterministic = True`` and
+``torch.backends.cudnn.benchmark = False``.
+
 Extending the package
 ~~~~~~~~~~~~~~~~~~~~~~~
 

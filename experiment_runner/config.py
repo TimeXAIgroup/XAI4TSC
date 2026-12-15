@@ -17,6 +17,7 @@ from packaging.version import InvalidVersion, Version
 
 from xai4tsc.utils.plot import RelType
 from xai4tsc.xai.base import GradientExplainer
+from xai4tsc.xai.explain import Targets
 from xai4tsc.xai.wrappers import SignExplainer
 
 from .defaults import _RUNNER_OWNED, apply_package_defaults, hyperparam_names
@@ -1315,6 +1316,71 @@ def _validate_explanation_samples(config: dict, issues: ConfigIssues) -> None:
                 )
 
 
+def _validate_explanation_targets(config: dict, issues: ConfigIssues) -> None:
+    """
+    Check each explainer's ``target``: a mode, or a list of fixed classes.
+
+    A list holds class indices (int) or class names (str, as the ``target``
+    column of the results names them). Names are resolved against the fitted
+    encoder, which exists only once the data is split, so an unknown name fails
+    there; everything else is checked here, before any model trains.
+
+    Parameters
+    ----------
+    config : dict
+        The resolved config.
+    issues : ConfigIssues
+        Collector to append to.
+    """
+    modes = get_args(Targets)
+    section = config.get("explanation_config") or {}
+    for index, entry in enumerate(section.get("explainers") or []):
+        # Resolution fills `target` from master, so only an unresolved config,
+        # checked on its own, lacks it.
+        if not isinstance(entry, dict) or "target" not in entry:
+            continue
+        where = (
+            f"explanation_config.explainers[{index}] "
+            f"('{entry.get('explainer', '?')}').target"
+        )
+        target = entry.get("target")
+        if isinstance(target, str):
+            if target not in modes:
+                issues.error(
+                    where,
+                    f"must be one of {list(modes)} or a list of classes, got "
+                    f"{target!r}.{_suggest(target, set(modes))}",
+                )
+            continue
+        if not isinstance(target, list) or not target:
+            hint = (
+                f" Write [{target}] for one class." if isinstance(target, int) else ""
+            )
+            issues.error(
+                where,
+                f"must be one of {list(modes)} or a non-empty list of class "
+                f"indices or names, got {target!r}.{hint}",
+            )
+            continue
+        bad = [
+            t
+            for t in target
+            if isinstance(t, bool)
+            or not isinstance(t, int | str)
+            or (isinstance(t, int) and t < 0)
+        ]
+        if bad:
+            issues.error(
+                where,
+                f"must list non-negative class indices or class names; {bad} is "
+                "not usable.",
+            )
+        elif len(set(target)) != len(target):
+            # Each class is one result row with its own seed; a repeat would
+            # explain and score it twice under the same name.
+            issues.error(where, f"lists a class twice: {target}.")
+
+
 def _validate_hyperparams(config: dict, issues: ConfigIssues) -> None:
     """
     Check every model entry's ``hyperparams`` block against what training takes.
@@ -1416,6 +1482,7 @@ def config_sanity_check(config: dict, issues: "ConfigIssues | None" = None) -> b
     _validate_data_splits(config, issues)
     _validate_encoders(config, issues)
     _validate_explanation_samples(config, issues)
+    _validate_explanation_targets(config, issues)
     _validate_visualization_types(config, issues)
     _validate_hyperparams(config, issues)
     _validate_training_lookups(config, issues)

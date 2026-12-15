@@ -1481,6 +1481,38 @@ def test_a_single_visualization_type_string_is_checked_as_one_style():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("target", ["predicted", "all", [0, 2], ["RBBB", 1]])
+def test_documented_targets_are_accepted(target):
+    cfg = _entry_config(
+        explanation_config=[{"explainer": "Integrated_Gradients", "target": target}]
+    )
+
+    assert config_sanity_check(cfg) is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("labl", r"got 'labl'.*'label'"),
+        (2, r"Write \[2\] for one class"),
+        ([], "non-empty list"),
+        ([0, -1], "non-negative class indices"),
+        ([0, True], "non-negative class indices"),
+        ([0, 1.5], "non-negative class indices"),
+        ([0, "RBBB", 0], "lists a class twice"),
+    ],
+)
+def test_a_bad_target_is_refused_before_training(target, expected):
+    cfg = _entry_config(
+        explanation_config=[{"explainer": "Integrated_Gradients", "target": target}]
+    )
+
+    with pytest.raises(ValueError, match=expected):
+        config_sanity_check(cfg)
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("sample_type", ["index", "random", "all"])
 def test_documented_sample_types_are_accepted(sample_type):
     samples = {"type": sample_type, "indices": [0], "count": 3}

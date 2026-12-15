@@ -1676,6 +1676,36 @@ def test_per_output_formulation_end_to_end(tmp_path, monkeypatch, target):
 
 
 @pytest.mark.integration
+def test_a_target_list_scores_like_those_targets_of_all(tmp_path, monkeypatch):
+    """A list explains only its classes, each one as "all" explains it."""
+    monkeypatch.chdir(Path(__file__).parent.parent.parent)
+    cache_root = Path(os.environ.get("XAI4TSC_TEST_CACHE", "./tests/cache"))
+
+    scores = {}
+    for name, target in (("all", "all"), ("list", ["19Hz", 0])):
+        results_rel = f"tests/_runner_target_{name}"
+        config = _multi_label_config(cache_root, results_rel, target)
+        config["explanation_config"]["default_settings"]["save_exp_values"] = True
+        assert main(str(_write_config(config, tmp_path))) == 0
+        experiment_dir = _experiment_dir(results_rel)
+        df = pd.read_csv(experiment_dir / "metrics.csv")
+        assert (df["status"] == "ok").all(), df.to_dict("records")
+        scores[name] = dict(zip(df["target"], df["score"], strict=True))
+        if name == "list":
+            # The configured order, an int as an index and a name as a name.
+            assert list(df["target"]) == ["19Hz", "7Hz"]
+            exp_dir = next(experiment_dir.glob("**/explanations_FreqRISE"))
+            assert json.loads((exp_dir / "targets.json").read_text()) == [
+                "19Hz",
+                "7Hz",
+            ]
+            assert np.load(exp_dir / "exp_values.npy").shape[:2] == (2, 6)
+
+    # Same samples, same per-class seed, same draws: the same numbers.
+    assert scores["list"] == {k: scores["all"][k] for k in ("19Hz", "7Hz")}
+
+
+@pytest.mark.integration
 def test_a_multi_target_explanation_animates_each_target(tmp_path, monkeypatch):
     """One GIF per scored target, and animating adds no row of its own."""
     monkeypatch.chdir(Path(__file__).parent.parent.parent)

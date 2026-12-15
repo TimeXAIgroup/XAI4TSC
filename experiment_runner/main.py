@@ -52,7 +52,11 @@ from .config import (
 )
 from .download_datasets import ensure_datasets_cached
 from .evaluate import _animate, build_evaluator
-from .explain import _explainer_display_name, _generate_explanation
+from .explain import (
+    _class_name,
+    _explainer_display_name,
+    _generate_explanation,
+)
 from .log_setup import _setup_console_logging, add_file_log, remove_file_log
 from .lookups import (
     MODELS,
@@ -565,7 +569,10 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                     continue
 
                                 try:
-                                    check_scorable(evaluator, explanation)
+                                    # A target list is checked per class below:
+                                    # one class can lack ground truth another has.
+                                    if not isinstance(explanation, list):
+                                        check_scorable(evaluator, explanation)
                                 except NotScorableError as exc:
                                     logger.info(
                                         "Skipping %s: %s.", metric_name, exc.detail
@@ -587,11 +594,19 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                                     # one per target of a multi-target stack, since
                                     # averaging them would hide the per-target spread
                                     # that is the point of explaining each one.
-                                    if is_multi_target(explanation):
-                                        names = class_names(encoder)
+                                    if isinstance(explanation, list):
+                                        # One explanation per listed class, each
+                                        # seeded as that class is under "all".
+                                        parts = []
+                                        for part in explanation:
+                                            k = int(part.explained_targets[0])
+                                            parts.append(
+                                                (_class_name(encoder, k), k, part)
+                                            )
+                                    elif is_multi_target(explanation):
                                         parts = [
                                             (
-                                                names[k] if k < len(names) else str(k),
+                                                _class_name(encoder, k),
                                                 k,
                                                 explanation.for_target(k),
                                             )

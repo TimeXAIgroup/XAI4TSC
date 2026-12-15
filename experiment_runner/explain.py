@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from xai4tsc.data.base import decode_labels
+from xai4tsc.data.base import class_names, decode_labels
 from xai4tsc.utils.utils import dict_to_args
-from xai4tsc.xai.explain import generate_explanation
+from xai4tsc.xai.explain import _class_label, generate_explanation
 
 from .lookups import EXPLAINERS, build_perturb_func, build_transform
 
@@ -253,7 +253,7 @@ def _generate_explanation(
     seed: int | None = None,
     batch_size: int | None = None,
     sampling_rate: float | None = None,
-) -> Explanation:
+) -> Explanation | list[Explanation]:
     """
     Runner wrapper: unpacks config dicts and delegates to generate_explanation().
 
@@ -313,8 +313,9 @@ def _generate_explanation(
 
     Returns
     -------
-    Explanation
-        An object of the Explanation dataclass.
+    Explanation or list of Explanation
+        The explanation, or for a ``target`` list one single-target explanation
+        per listed class, in the configured order and over the same samples.
 
     Notes
     -----
@@ -350,30 +351,50 @@ def _generate_explanation(
         selection = {"indices": None, "n_samples": samples["count"]}
     else:  # "all"
         selection = {"indices": list(range(len(data)))}
-    explanation = generate_explanation(
-        explainer=explainer,
-        model=model,
-        data=data,
-        labels=labels,
-        targets=explainer_config["target"],
-        call_params=call_params,
-        encoder=encoder,
-        prng=prng,
-        device=device,
-        save_path=explanation_dir,
-        visualization_type=visualization_type,
-        data_domain=data_domain,
-        threshold=explainer_config["threshold"],
-        batch_size=batch_size,
-        metadata=metadata,
-        sampling_rate=sampling_rate,
-        **selection,
-    )
+    common = {
+        "explainer": explainer,
+        "model": model,
+        "data": data,
+        "labels": labels,
+        "call_params": call_params,
+        "encoder": encoder,
+        "prng": prng,
+        "device": device,
+        "save_path": explanation_dir,
+        "visualization_type": visualization_type,
+        "data_domain": data_domain,
+        "threshold": explainer_config["threshold"],
+        "batch_size": batch_size,
+        "metadata": metadata,
+        "sampling_rate": sampling_rate,
+    }
+    target = explainer_config["target"]
+    if isinstance(target, str):
+        explanation = generate_explanation(targets=target, **common, **selection)
+    else:
+        explanations = []
+        for k in _resolve_targets(target, encoder):
+            explanations.append(generate_explanation(targets=k, **common, **selection))
+            # Every class explains the samples the first one drew.
+            selection = {"indices": explanations[0].indices}
+        explanation = explanations[0]
 
     if explainer_config["save_exp_values"]:
         explanation_dir.mkdir(parents=True, exist_ok=True)
-        np.save(explanation_dir / "exp_values.npy", explanation.exp_values)
+        # Stacked only here: without saving, the copy would be wasted memory.
+        np.save(
+            explanation_dir / "exp_values.npy",
+            explanation.exp_values
+            if isinstance(target, str)
+            else np.stack([e.exp_values for e in explanations]),
+        )
         np.save(explanation_dir / "indices.npy", explanation.indices)
+        if not isinstance(target, str):
+            # The stack holds only the listed classes, so its leading axis is
+            # not the class index as under "all"; this names each slot.
+            names = [_class_name(encoder, e.explained_targets[0]) for e in explanations]
+            with open(explanation_dir / "targets.json", "w") as f:
+                json.dump(names, f)
         if explanation.target_mask is not None:
             # Without it the stack is uninterpretable: it holds an attribution
             # for every (target, sample) pair, and only the mask says which of
@@ -390,4 +411,69 @@ def _generate_explanation(
             json.dump(decoded_labels.tolist(), f)
         logger.info("Explanation values saved to %s", explanation_dir)
 
-    return explanation
+    return explanation if isinstance(target, str) else explanations
+
+
+def _class_name(encoder: object, index: int) -> str:
+    """
+    Return the name of class *index* as the results name it, or the index.
+
+    Parameters
+    ----------
+    encoder : object
+        The fitted label encoder.
+    index : int
+        Class index.
+
+    Returns
+    -------
+    str
+        The class name, or ``str(index)`` for a class the encoder does not name.
+    """
+    return _class_label(class_names(encoder), index)
+
+
+def _resolve_targets(targets: list, encoder: object) -> list[int]:
+    """
+    Turn a config's list of fixed classes into class indices.
+
+    An int is an output index as it stands; a str is a class name as the
+    ``target`` column of the results shows it. For a dataset whose classes are
+    named ``"1"``, ``"2"``, ... the two differ: ``1`` is the second class,
+    ``"1"`` the first.
+
+    Parameters
+    ----------
+    targets : list of int or str
+        The ``target`` list of an explainer entry.
+    encoder : object
+        The fitted label encoder, which names the classes.
+
+    Returns
+    -------
+    list of int
+        One class index per entry, in the configured order.
+
+    Raises
+    ------
+    ValueError
+        If a name is not a class of this dataset, or two entries are the same
+        class.
+    """
+    names = class_names(encoder)
+    resolved = []
+    for target in targets:
+        if isinstance(target, str):
+            if target not in names:
+                raise ValueError(
+                    f"target class {target!r} is not a class of this dataset; its "
+                    f"classes are {names}."
+                )
+            target = names.index(target)
+        resolved.append(target)
+    if len(set(resolved)) != len(resolved):
+        raise ValueError(
+            f"target {targets} names the same class twice (as {resolved} by "
+            "index); each class is explained and scored once."
+        )
+    return resolved

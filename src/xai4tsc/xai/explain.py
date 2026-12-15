@@ -30,7 +30,8 @@ from ._types import Domain, Explanation, is_multi_target
 from .base import ExplainerBase
 
 Targets = Literal["predicted", "label", "all"]
-"""Which class or classes of each sample an explanation explains."""
+"""Which class or classes of each sample an explanation explains, besides a fixed
+class index."""
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ def generate_explanation(
     model: ModelBase,
     data: np.ndarray,
     labels: np.ndarray | None = None,
-    targets: Targets = "predicted",
+    targets: Targets | int = "predicted",
     call_params: dict | None = None,
     encoder: object | None = None,
     indices: list | None = None,
@@ -148,12 +149,17 @@ def generate_explanation(
         Labels of the dataset, by default None. Required for
         ``targets="label"``. Without them a per-output (multi-label) model is
         recognised by its ``output_activation="sigmoid"``.
-    targets : str, optional
+    targets : str or int, optional
         Which class to explain: ``"predicted"`` (default), ``"label"``
-        (ground truth), or ``"all"`` (one explanation per class). Under a
-        per-output (2-D) label encoding all three stack one attribution per
-        output; ``"label"`` and ``"predicted"`` then set
-        ``Explanation.target_mask`` to say which of them apply per sample.
+        (ground truth), ``"all"`` (one explanation per class), or a class index
+        *k*, which explains output *k* for every sample, whatever the model
+        predicts or the sample is labelled. Under a per-output (2-D) label
+        encoding the three modes stack one attribution per output;
+        ``"label"`` and ``"predicted"`` then set ``Explanation.target_mask`` to
+        say which of them apply per sample. An index gives a single-target
+        explanation in every encoding, the same as
+        ``Explanation.for_target(k)`` of ``"all"`` without its *K - 1* other
+        passes.
     threshold : float, optional
         Decision threshold on a per-output probability, 0.5 by default. Only
         read for a per-output (multi-label) encoding with
@@ -217,14 +223,18 @@ def generate_explanation(
         If *explainer* is not an :class:`~xai4tsc.xai.ExplainerBase` instance.
     ValueError
         If there is nothing to explain (no *indices* and no positive
-        *n_samples*), or an index is out of range.
+        *n_samples*), an index is out of range, or *targets* is a class index
+        outside ``[0, n_outputs)``.
     """
     if not isinstance(explainer, ExplainerBase):
         raise TypeError(
             "explainer must be an ExplainerBase instance, e.g. "
             f"IntegratedGradientsExplainer(), got {explainer!r}."
         )
-    _check_option("targets", targets, Targets)
+    if isinstance(targets, int | np.integer) and not isinstance(targets, bool):
+        targets = int(targets)
+    else:
+        _check_option("targets", targets, Targets)
     if (vmin is None) != (vmax is None):
         # Checked here too, so a typo fails before the attribution is computed.
         raise ValueError("vmin and vmax must be given together.")
@@ -340,7 +350,7 @@ def _get_explanation(
     labels: np.ndarray,
     encoder: object,
     call_params: dict | None = None,
-    targets: Targets = "predicted",
+    targets: Targets | int = "predicted",
     device: str = "cpu",
     orig_indices: np.ndarray | None = None,
     save_path: Path | None = None,
@@ -372,10 +382,11 @@ def _get_explanation(
         Per-call options given into the explainer's ``explain()`` as keyword
         arguments, by default None. Recorded on the returned explanation so the
         re-explaining metrics replay the same call.
-    targets : str, optional
+    targets : str or int, optional
         Which class each attribution explains: ``"predicted"`` (default) the
-        model's own top class, ``"label"`` the sample's true class, or ``"all"``
-        one attribution per class stacked on a leading axis. Under a per-output
+        model's own top class, ``"label"`` the sample's true class, ``"all"``
+        one attribution per class stacked on a leading axis, or a class index
+        explained for every sample. Under a per-output
         (2-D) label encoding all three stack one attribution per output;
         ``"label"`` and ``"predicted"`` then set
         :attr:`~xai4tsc.xai.Explanation.target_mask` to say which of them apply
@@ -420,6 +431,8 @@ def _get_explanation(
     ------
     NotExplainableError
         If the explainer cannot consume data in *data_domain*.
+    ValueError
+        If *targets* is a class index outside ``[0, n_outputs)``.
     """
     data_domain = Domain(data_domain)
     check_explainable(explainer, data_domain)
@@ -466,18 +479,34 @@ def _get_explanation(
         else getattr(model, "output_activation", "softmax") == "sigmoid"
     )
 
-    if targets == "all" or per_output:
+    # Without an encoder the model's output width is the class count, and plots
+    # name the classes by index.
+    def n_outputs() -> int:
+        """Return the class count: the encoder's, else the model's output width."""
+        if encoder is not None:
+            return len(encoder.classes_)
+        return predict_probs(model, exp.data[:1]).shape[1]
+
+    if not isinstance(targets, str):
+        # A fixed class: one pass, a single target in every encoding, since one
+        # output per sample is exactly what a per-output stack row holds too.
+        n = n_outputs()
+        if not 0 <= targets < n:
+            raise ValueError(
+                f"targets={targets} is not a class index of this model; it has "
+                f"{n} outputs (valid: 0-{n - 1})."
+            )
+        method_targets = [targets] * len(data)
+        exp.exp_values = explainer.explain(
+            model, exp, device, method_targets, **exp.explainer_call_params
+        )
+        exp.explained_targets = np.asarray(method_targets, dtype=int)
+    elif targets == "all" or per_output:
         # One attribution per class, stacked on a leading axis. The container is
         # derived from what the explainer actually returns, not from `data`:
         # frequency is (n, C, F), time-frequency is (n, C, n_freq, n_time), and
         # freq/TF outputs may be complex.
-        # Without an encoder the model's output width is the class count, and
-        # plots name the classes by index.
-        n_classes = (
-            len(encoder.classes_)
-            if encoder is not None
-            else predict_probs(model, exp.data[:1]).shape[1]
-        )
+        n_classes = n_outputs()
         exp_values = None
         for ind in range(n_classes):
             relevance = explainer.explain(

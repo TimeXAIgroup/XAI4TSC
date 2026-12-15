@@ -276,6 +276,76 @@ def test_save_exp_values_writes_artifacts(tmp_path, monkeypatch):
     assert labels == ["class_0", "class_1"]  # decoded via the encoder
 
 
+class _NamedEncoder:
+    """Fitted-encoder stand-in whose classes are named "1", "2", "3"."""
+
+    classes_ = np.array(["1", "2", "3"])
+
+
+def _run_target_list(tmp_path, monkeypatch, target):
+    """Run the adapter with a target list; record each package call."""
+    calls = []
+
+    def _recorder(**kwargs):
+        calls.append(kwargs)
+        # The package draws the random samples on the first call only.
+        indices = np.array([3, 1]) if kwargs["indices"] is None else kwargs["indices"]
+        return Explanation(
+            explainer="integrated_gradients",
+            explanation_type="feature_attribution",
+            exp_values=np.full((2, 1, 4), kwargs["targets"], dtype=np.float32),
+            data=np.zeros((2, 1, 4), dtype=np.float32),
+            labels=np.array([0, 1]),
+            indices=indices,
+            encoder=_NamedEncoder(),
+            meta=None,
+            explained_targets=np.full(2, kwargs["targets"]),
+        )
+
+    monkeypatch.setattr(runner_explain, "generate_explanation", _recorder)
+    cfg = _explainer_config("random", target=target, save_exp_values=True)
+    cfg["samples"]["count"] = 2
+    result = runner_explain._generate_explanation(
+        model=object(),
+        data=np.zeros((4, 1, 4), dtype=np.float32),
+        labels=np.array([0, 1, 2, 0]),
+        encoder=_NamedEncoder(),
+        config={"results_rel_path": tmp_path},
+        explainer_config=cfg,
+    )
+    return result, calls
+
+
+@pytest.mark.unit
+def test_a_target_list_explains_each_class_on_the_same_samples(tmp_path, monkeypatch):
+    # An int is an output index, a string a class name: on classes named "1",
+    # "2", "3", the index 2 is the class named "3", and "1" is index 0.
+    result, calls = _run_target_list(tmp_path, monkeypatch, [2, "1"])
+
+    assert [c["targets"] for c in calls] == [2, 0]
+    assert calls[0]["indices"] is None and calls[0]["n_samples"] == 2
+    assert calls[1]["indices"].tolist() == [3, 1], "the first call's draw is reused"
+    assert [e.explained_targets[0] for e in result] == [2, 0]
+
+    save_to = tmp_path / "explanations" / "explanations_integrated_gradients"
+    stacked = np.load(save_to / "exp_values.npy")
+    assert stacked.shape == (2, 2, 1, 4)
+    assert stacked[:, 0, 0, 0].tolist() == [2.0, 0.0]
+    assert json.loads((save_to / "targets.json").read_text()) == ["3", "1"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [(["4"], r"'4' is not a class.*\['1', '2', '3'\]"), ([0, "1"], "same class")],
+)
+def test_a_target_list_that_does_not_name_distinct_classes_raises(
+    tmp_path, monkeypatch, target, expected
+):
+    with pytest.raises(ValueError, match=expected):
+        _run_target_list(tmp_path, monkeypatch, target)
+
+
 @pytest.mark.unit
 def test_inverse_transform_fallback_on_exception(tmp_path, monkeypatch):
     _patch_recorder(monkeypatch, _make_explanation(_BadEncoder()))

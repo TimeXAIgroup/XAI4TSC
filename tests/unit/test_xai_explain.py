@@ -514,6 +514,46 @@ def test_predicted_targets_are_queried_in_batches(monkeypatch, per_output):
         )
 
 
+# ── targets as a fixed class index ────────────────────────────────────────────
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "labels",
+    [np.array([0, 2, 1, 0]), np.array([[1, 0, 0], [0, 1, 1], [0, 0, 0], [1, 1, 1]])],
+    ids=["class_index", "per_output"],
+)
+def test_a_fixed_target_explains_that_output_for_every_sample(labels):
+    # One pass, not one per output, and never the per-output stack: output k is
+    # one attribution per sample whatever the encoding, the sample's label or
+    # the model's prediction.
+    exp, recorded = _explain(pytest.MonkeyPatch(), labels, 2)
+
+    assert recorded["targets"] == [[2, 2, 2, 2]]
+    assert exp.exp_values.shape == (4, 1, 4)
+    assert exp.explained_targets.tolist() == [2, 2, 2, 2]
+    assert exp.target_mask is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("target", [3, -1])
+def test_a_fixed_target_outside_the_outputs_raises(target):
+    with pytest.raises(ValueError, match="3 outputs"):
+        _explain(pytest.MonkeyPatch(), np.array([0, 1]), target)
+
+
+@pytest.mark.unit
+def test_a_bool_is_not_a_fixed_target():
+    # True is an int to Python; as a target it is a typo, not class 1.
+    with pytest.raises(ValueError, match="targets"):
+        generate_explanation(
+            explainer=IntegratedGradientsExplainer(),
+            model=_DummyModel(),
+            data=np.zeros((5, 1, 4), dtype=np.float32),
+            targets=True,
+        )
+
+
 # ── metadata ─────────────────────────────────────────────────────────────────────
 
 

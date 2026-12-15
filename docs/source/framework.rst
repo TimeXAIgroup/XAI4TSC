@@ -83,9 +83,10 @@ Getting Started
         - Metric result identity
       * - ``target``
         - The class this row's attributions explain, when the explanation holds
-          one per class (``target: "all"``, or a per-output label encoding).
-          Empty for a single-target explanation, where the explained class
-          varies per sample
+          one per class (``target: "all"``, a list such as ``target: [0, 2]``,
+          or a per-output label encoding). Empty for a single-target
+          explanation, where the explained class varies per sample. A name in
+          this column is what a ``target`` list accepts as a class name
       * - ``samples``
         - How many samples were handed to the metric. An upper bound rather than
           an exact count, since a ground-truth metric drops samples with no

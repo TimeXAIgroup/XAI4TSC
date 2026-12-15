@@ -328,7 +328,15 @@ explanation_config:
     # As in data_config: these mirror the package defaults and a test holds them
     # in step.
     target: "predicted"     # class an attribution explains and is scored against:
-                            # "predicted", "label", or "all" (one explanation per class).
+                            # "predicted", "label", "all" (one explanation per class),
+                            # or a list of fixed classes explained for every sample,
+                            # e.g. [0, 2] or ["RBBB", "LBBB"]: one result row per listed
+                            # class, without the passes "all" spends on the others.
+                            # An int is an output index, a string a class name as the
+                            # `target` column of metrics.csv shows it; for classes named
+                            # "1", "2", ... the index 1 is the class named "2".
+                            # exp_values.npy then stacks the listed classes in order,
+                            # and targets.json names each slot.
                             # Under a per-output encoding (encode: "multihot") a
                             # prediction is a SET of labels, so all three stack one
                             # attribution per output; "label" and "predicted" then mark

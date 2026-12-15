@@ -133,6 +133,25 @@ def test_for_target_refuses_a_single_target_explanation():
         single.for_target(0)
 
 
+@pytest.mark.unit
+def test_a_fixed_target_equals_that_target_of_the_all_stack():
+    data = np.random.default_rng(0).standard_normal((3, 1, 8)).astype(np.float32)
+    kwargs = {
+        "explainer": IntegratedGradientsExplainer(n_steps=4),
+        "model": _TinyNet(1, 8, 3).eval(),
+        "data": data,
+        "labels": np.array([0, 1, 2]),
+        "encoder": LabelEncoder().fit(np.array([0, 1, 2])),
+        "orig_indices": np.arange(3),
+    }
+    fixed = _get_explanation(targets=1, **kwargs)
+    part = _get_explanation(targets="all", **kwargs).for_target(1)
+
+    np.testing.assert_array_equal(fixed.exp_values, part.exp_values)
+    np.testing.assert_array_equal(fixed.explained_targets, part.explained_targets)
+    assert not is_multi_target(fixed)
+
+
 # ── targets="all" expansion: shape + dtype per domain ─────────────────────────
 
 

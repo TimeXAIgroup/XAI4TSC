@@ -44,7 +44,7 @@ FreqRISE source code.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 import numpy as np
 import torch
@@ -60,9 +60,6 @@ from ..utils.fourier_transforms import (
 )
 from ._types import DataType, Domain
 from .base import PerturbationExplainer
-
-if TYPE_CHECKING:
-    from ._types import Explanation
 
 logger = logging.getLogger(__name__)
 
@@ -145,28 +142,26 @@ class FreqRISEExplainer(PerturbationExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
-        """Compute FreqRISE relevance for the samples in *exp*."""
-        data = torch.as_tensor(exp.data, dtype=torch.float32)
-        timesteps = data.shape[-1]
+        """Compute FreqRISE relevance for the samples in *data*."""
+        samples = torch.as_tensor(data, dtype=torch.float32)
+        timesteps = samples.shape[-1]
         if isinstance(self.transform, RFFTransform):
             self.transform.n = timesteps
         if targets is None:
             targets = (
-                predict_probs(model, exp.data, self.masks_per_batch)
-                .argmax(axis=1)
-                .tolist()
+                predict_probs(model, data, self.masks_per_batch).argmax(axis=1).tolist()
             )
 
         model = model.eval().to(device)
         spatial_dims = 2 if self.domain == "stft" else 1
 
         relevances = []
-        for idx, (sample, target) in enumerate(zip(data, targets, strict=True)):
+        for idx, (sample, target) in enumerate(zip(samples, targets, strict=True)):
             logger.info("FreqRISE: explaining sample %d / %d", idx + 1, len(data))
             # Reseeded per sample: the same masks for every sample, at any position.
             generator = (
@@ -186,11 +181,11 @@ class FreqRISEExplainer(PerturbationExplainer):
             relevances.append(self._rescale(relevance.cpu()))
 
         # (n_samples, *grid) → insert the channel axis: (n, 1, *grid).
-        result = torch.stack(relevances).unsqueeze(1).numpy()
-        exp.explanation_domain = (
-            Domain.FREQUENCY if self.domain == "fft" else Domain.TIME_FREQUENCY
-        )
-        return result
+        return torch.stack(relevances).unsqueeze(1).numpy()
+
+    def explanation_domain(self, data_domain: Domain) -> Domain:
+        """Return the frequency domain for ``"fft"``, time-frequency for ``"stft"``."""
+        return Domain.FREQUENCY if self.domain == "fft" else Domain.TIME_FREQUENCY
 
     def _relevance(
         self,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import dataclasses
 import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, ClassVar
@@ -615,12 +614,6 @@ class QuantusEvaluator(EvaluatorBase):
             **kwargs: object,
         ) -> np.ndarray:
             """Re-run the explainer on *inputs*; see :meth:`_make_explain_func`."""
-            # A copy, not the original: an explainer may write to the explanation it
-            # is handed (FreqRISE sets explanation_domain), which would otherwise
-            # rewrite the explanation being scored, mid-evaluation.
-            probe = dataclasses.replace(
-                explanation, data=np.asarray(inputs), exp_values=None
-            )
             class_targets = (
                 None
                 if targets is None
@@ -638,7 +631,7 @@ class QuantusEvaluator(EvaluatorBase):
                 )
             values = explainer.explain(
                 model,
-                probe,
+                np.asarray(inputs),
                 device,
                 class_targets,
                 **explanation.explainer_call_params,

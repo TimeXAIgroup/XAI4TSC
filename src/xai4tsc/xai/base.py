@@ -13,8 +13,6 @@ from ._types import DataType, Domain
 if TYPE_CHECKING:
     from captum.attr import Attribution
 
-    from ._types import Explanation
-
 
 class ExplainerBase(ABC):
     """
@@ -51,8 +49,8 @@ class ExplainerBase(ABC):
     :attr:`data_applicability`). Declared on the class, so it can be checked
     before an explainer is instantiated. Only read when
     :attr:`explains_in_data_domain` is ``False``; a domain-changing explainer
-    (frequency / time-frequency) overrides both. The realized domain of a produced
-    explanation (``Explanation.explanation_domain``) must be a member of this set."""
+    (frequency / time-frequency) overrides both. The domain an instance produces is
+    what :meth:`explanation_domain` returns, a member of this set."""
 
     explains_in_data_domain: ClassVar[bool] = True
     """Whether the relevance comes out in the same domain as the input.
@@ -75,21 +73,21 @@ class ExplainerBase(ABC):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
         """
-        Generate explanations for the samples in *exp*.
+        Generate explanations for the samples in *data*.
 
         Parameters
         ----------
         model :
             The PyTorch model to explain (an :class:`~torch.nn.Module`).
-        exp :
-            :class:`~xai4tsc.xai.Explanation` dataclass holding the data,
-            labels, and encoder for the samples to explain.
+        data :
+            Samples to explain, ``(n, C, T)``. Read only: an explainer writes to
+            no object and returns its attributions.
         device :
             Compute device (e.g. ``"cpu"`` or ``"cuda"``).
         targets :
@@ -105,8 +103,43 @@ class ExplainerBase(ABC):
         Returns
         -------
         np.ndarray
-            Explanation values with the same leading dimensions as ``exp.data``.
+            Explanation values with the same leading dimensions as ``data``.
         """
+
+    def explanation_domain(self, data_domain: Domain) -> Domain:
+        """
+        Return the domain this instance's :meth:`explain` output is in.
+
+        Known before the call, so the explanation can be labelled without being
+        inspected. A plain attributor explains in the data's own domain; a
+        domain-changing explainer in its one declared domain. An explainer
+        declaring several :attr:`explanation_domains` overrides this to say which
+        one its configuration picks.
+
+        Parameters
+        ----------
+        data_domain : Domain
+            Domain of the data the explainer is given.
+
+        Returns
+        -------
+        Domain
+            Domain of the explanation values.
+
+        Raises
+        ------
+        TypeError
+            If the explainer declares several domains and does not override this.
+        """
+        if self.explains_in_data_domain:
+            return Domain(data_domain)
+        if len(self.explanation_domains) != 1:
+            raise TypeError(
+                f"{type(self).__name__} declares several explanation domains "
+                f"{sorted(d.value for d in self.explanation_domains)}; it has to "
+                "override explanation_domain() to say which one it produces."
+            )
+        return next(iter(self.explanation_domains))
 
 
 class GradientExplainer(ExplainerBase, ABC):
@@ -147,15 +180,15 @@ class GradientExplainer(ExplainerBase, ABC):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
-        """Compute Captum attributions for the samples in *exp*."""
+        """Compute Captum attributions for the samples in *data*."""
         attribution = self._get_captum_attribution(model)
         data_tensor = torch.tensor(
-            exp.data, dtype=torch.float32, device=device
+            data, dtype=torch.float32, device=device
         ).requires_grad_(True)
         return (
             attribution.attribute(data_tensor, target=targets, **self._attribute_kwargs)
@@ -231,7 +264,7 @@ class WrapperExplainer(ExplainerBase, ABC):
     def _run_base(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
@@ -243,7 +276,7 @@ class WrapperExplainer(ExplainerBase, ABC):
         ----------
         model : nn.Module
             The model to explain.
-        exp : Explanation
+        data : np.ndarray
             Samples to explain (the wrapper may pass a transformed copy).
         device : str | torch.device
             Compute device.
@@ -259,4 +292,4 @@ class WrapperExplainer(ExplainerBase, ABC):
         np.ndarray
             The base method's explanation values.
         """
-        return self._base.explain(model, exp, device, targets, **kwargs)
+        return self._base.explain(model, data, device, targets, **kwargs)

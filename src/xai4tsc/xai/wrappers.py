@@ -13,7 +13,6 @@ from .base import GradientExplainer, WrapperExplainer
 if TYPE_CHECKING:
     import torch
 
-    from ._types import Explanation
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +84,12 @@ class SignExplainer(WrapperExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
         """Run the base method, then weight it by ``sign(input - mu)``."""
-        relevance = self._run_base(model, exp, device, targets, **kwargs)
-        sign = np.where(exp.data < self.mu, -1.0, 1.0).astype(relevance.dtype)
+        relevance = self._run_base(model, data, device, targets, **kwargs)
+        sign = np.where(data < self.mu, -1.0, 1.0).astype(relevance.dtype)
         return relevance * sign

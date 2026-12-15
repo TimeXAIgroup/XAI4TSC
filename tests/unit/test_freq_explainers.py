@@ -13,8 +13,7 @@ import torch
 from torch import nn
 
 from xai4tsc.utils import FourierTransform, STFTransform
-from xai4tsc.xai import Domain
-from xai4tsc.xai._types import Explanation
+from xai4tsc.xai import Domain, ExplainerBase, SignExplainer
 from xai4tsc.xai.explain import EXPLAINERS, _get_explanation
 from xai4tsc.xai.explanation_domains import (
     FrequencyExplainer,
@@ -40,20 +39,6 @@ class _TinyNet(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.fc(x.flatten(1))
-
-
-def _make_exp(data: np.ndarray) -> Explanation:
-    n = data.shape[0]
-    return Explanation(
-        explainer="x",
-        explanation_type="feature_attribution",
-        exp_values=None,
-        data=data,
-        labels=np.zeros(n, dtype=np.int64),
-        encoder=None,
-        indices=np.arange(n),
-        meta=None,
-    )
 
 
 def _stft_cfg():
@@ -97,11 +82,10 @@ def test_class_level_capability_sets():
 @pytest.mark.unit
 def test_random_frequency_shape_and_determinism():
     data = np.random.default_rng(0).standard_normal((3, 1, 32)).astype(np.float32)
-    exp = _make_exp(data)
     expected = FourierTransform().forward(torch.as_tensor(data)).shape
 
-    a = RandomFrequencyExplainer(seed=1).explain(None, exp, "cpu", None)
-    b = RandomFrequencyExplainer(seed=1).explain(None, exp, "cpu", None)
+    a = RandomFrequencyExplainer(seed=1).explain(None, data, "cpu", None)
+    b = RandomFrequencyExplainer(seed=1).explain(None, data, "cpu", None)
     assert a.shape == tuple(expected)
     assert np.isfinite(a).all()
     np.testing.assert_array_equal(a, b)  # same seed → identical
@@ -116,9 +100,8 @@ def test_random_timefrequency_requires_transform():
 @pytest.mark.unit
 def test_random_timefrequency_shape():
     data = np.random.default_rng(0).standard_normal((2, 1, 64)).astype(np.float32)
-    exp = _make_exp(data)
     transform = STFTransform(n_fft=16, win_length=16, hop_length=4)
-    out = RandomTimeFreqExplainer(transform=transform).explain(None, exp, "cpu", None)
+    out = RandomTimeFreqExplainer(transform=transform).explain(None, data, "cpu", None)
     assert out.shape == tuple(transform.forward(torch.as_tensor(data)).shape)
     assert out.ndim == 4
 
@@ -207,7 +190,6 @@ def test_freqrise_stft_requires_transform():
 def test_freqrise_num_cells_too_large_raises():
     # num_cells // 2 must be smaller than the smallest STFT grid dimension.
     data = np.random.default_rng(6).standard_normal((1, 1, 64)).astype(np.float32)
-    exp = _make_exp(data)
     model = _TinyNet(1, 64, 2).eval()
     explainer = FreqRISEExplainer(
         domain="stft",
@@ -217,7 +199,7 @@ def test_freqrise_num_cells_too_large_raises():
         masks_per_batch=1,
     )
     with pytest.raises(ValueError, match="smallest transform dimension"):
-        explainer.explain(model, exp, "cpu", [0])
+        explainer.explain(model, data, "cpu", [0])
 
 
 @pytest.mark.unit
@@ -301,7 +283,7 @@ def test_freqrise_fft_localizes_to_discriminative_frequency(k0):
     explainer = FreqRISEExplainer(
         domain="fft", num_batches=200, masks_per_batch=16, num_cells=16, seed=0
     )
-    relevance = explainer.explain(_FFTBinModel(k0), _make_exp(data), "cpu", [1])
+    relevance = explainer.explain(_FFTBinModel(k0), data, "cpu", [1])
     rel = relevance[0, 0]  # (T // 2 + 1,), min-max scaled to [0, 1]
     bins = np.arange(len(rel))
     assert abs(int(rel.argmax()) - k0) <= 1  # peak at the right frequency
@@ -323,7 +305,7 @@ def test_freqrise_infers_targets_from_a_bare_nn_module():
 
     out = FreqRISEExplainer(
         domain="fft", num_batches=2, masks_per_batch=2, num_cells=4
-    ).explain(bare, _make_exp(data), "cpu", targets=None)
+    ).explain(bare, data, "cpu", targets=None)
 
     assert out.shape[0] == 1
     assert np.all(np.isfinite(out))
@@ -349,7 +331,7 @@ def test_freqrise_does_not_touch_the_global_torch_rng():
     torch.manual_seed(7)
     before = torch.rand(3)
 
-    explainer.explain(model, _make_exp(data), "cpu", [0, 1])
+    explainer.explain(model, data, "cpu", [0, 1])
 
     torch.manual_seed(7)
     assert torch.equal(before, torch.rand(3))
@@ -364,8 +346,8 @@ def test_freqrise_repeated_calls_on_one_instance_are_identical():
         domain="fft", num_batches=2, masks_per_batch=2, num_cells=4
     )
 
-    first = explainer.explain(model, _make_exp(data), "cpu", [0, 1])
-    second = explainer.explain(model, _make_exp(data), "cpu", [0, 1])
+    first = explainer.explain(model, data, "cpu", [0, 1])
+    second = explainer.explain(model, data, "cpu", [0, 1])
     assert np.array_equal(first, second)
 
 
@@ -385,14 +367,12 @@ def test_freqrise_unseeded_follows_the_ambient_global_stream():
     )
 
     torch.manual_seed(5)
-    first = explainer.explain(model, _make_exp(data), "cpu", [0, 1])
-    second = explainer.explain(model, _make_exp(data), "cpu", [0, 1])
+    first = explainer.explain(model, data, "cpu", [0, 1])
+    second = explainer.explain(model, data, "cpu", [0, 1])
     assert not np.array_equal(first, second)
 
     torch.manual_seed(5)
-    assert np.array_equal(
-        first, explainer.explain(model, _make_exp(data), "cpu", [0, 1])
-    )
+    assert np.array_equal(first, explainer.explain(model, data, "cpu", [0, 1]))
 
 
 @pytest.mark.unit
@@ -416,18 +396,16 @@ def test_random_baselines_are_seeded_by_the_input(cls, kwargs):
     perturbed = data + 0.01 * rng.standard_normal(data.shape).astype(np.float32)
     explainer = cls(**kwargs)
 
-    first = explainer.explain(model, _make_exp(data), "cpu", [0, 1])
-    assert np.array_equal(
-        first, explainer.explain(model, _make_exp(data), "cpu", [0, 1])
-    )
+    first = explainer.explain(model, data, "cpu", [0, 1])
+    assert np.array_equal(first, explainer.explain(model, data, "cpu", [0, 1]))
     # Quantus re-explains in float64; the map must not depend on the dtype.
-    as_float64 = _make_exp(data.astype(np.float64))
+    as_float64 = data.astype(np.float64)
     assert np.array_equal(first, explainer.explain(model, as_float64, "cpu", [0, 1]))
-    moved = explainer.explain(model, _make_exp(perturbed), "cpu", [0, 1])
+    moved = explainer.explain(model, perturbed, "cpu", [0, 1])
     assert not np.array_equal(first[0], moved[0])
     assert not np.array_equal(first[0], first[1])
     assert not np.array_equal(
-        first, cls(**kwargs, seed=123).explain(model, _make_exp(data), "cpu", [0, 1])
+        first, cls(**kwargs, seed=123).explain(model, data, "cpu", [0, 1])
     )
 
 
@@ -482,8 +460,8 @@ def test_estimator_weights_by_the_logit_not_the_probability():
     model = _FFTBinModel(12)
     kwargs = dict(domain="fft", num_batches=50, masks_per_batch=8, num_cells=16, seed=0)
 
-    shipped = FreqRISEExplainer(**kwargs).explain(model, _make_exp(data), "cpu", [1])
-    softmaxed = _SoftmaxWeighted(**kwargs).explain(model, _make_exp(data), "cpu", [1])
+    shipped = FreqRISEExplainer(**kwargs).explain(model, data, "cpu", [1])
+    softmaxed = _SoftmaxWeighted(**kwargs).explain(model, data, "cpu", [1])
 
     assert not np.allclose(shipped, softmaxed), (
         "the shipped estimator must not reduce to the softmax-weighted one"
@@ -519,3 +497,25 @@ def test_transform_given_as_a_config_dict_raises(cls):
     """The package takes the transform object; the runner builds it from a name."""
     with pytest.raises(TypeError, match="DomainTransform"):
         cls(transform={"name": "stft", "params": {"n_fft": 16, "win_length": 16}})
+
+
+@pytest.mark.unit
+def test_an_explainer_reports_its_explanation_domain_before_running():
+    stft = STFTransform(n_fft=16, win_length=16, hop_length=4)
+    fft_rise = FreqRISEExplainer(domain="fft")
+    assert fft_rise.explanation_domain(Domain.TIME) is Domain.FREQUENCY
+    stft_rise = FreqRISEExplainer(domain="stft", transform=stft)
+    assert stft_rise.explanation_domain(Domain.TIME) is Domain.TIME_FREQUENCY
+    # A plain attributor explains in the data's own domain.
+    ig = IntegratedGradientsExplainer()
+    assert ig.explanation_domain(Domain.FREQUENCY) is Domain.FREQUENCY
+    # A wrapper reports its base's domain, unless it changes the domain itself.
+    sign = SignExplainer(ig)
+    assert sign.explanation_domain(Domain.FREQUENCY) is Domain.FREQUENCY
+    assert FrequencyExplainer(ig).explanation_domain(Domain.TIME) is Domain.FREQUENCY
+
+    class _Both(FreqRISEExplainer):
+        explanation_domain = ExplainerBase.explanation_domain
+
+    with pytest.raises(TypeError, match="several explanation domains"):
+        _Both(domain="fft").explanation_domain(Domain.TIME)

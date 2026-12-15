@@ -437,17 +437,6 @@ def _get_explanation(
     data_domain = Domain(data_domain)
     check_explainable(explainer, data_domain)
 
-    # Derive the realized explanation domain. A plain attributor assigns relevance
-    # to the features it was given, so its explanation is in the data's own domain.
-    # For a domain-changing explainer it is the sole declared member; multi-capability
-    # ones (e.g. FreqRISE) must set exp.explanation_domain themselves inside
-    # explain() and are validated below.
-    domains = explainer.explanation_domains
-    if explainer.explains_in_data_domain:
-        realized_domain = data_domain
-    else:
-        realized_domain = next(iter(domains)) if len(domains) == 1 else Domain.TIME
-
     # Create explanation data structure
     exp = Explanation(
         explainer=explainer,
@@ -460,7 +449,7 @@ def _get_explanation(
         indices=orig_indices,
         meta=None,
         data_domain=data_domain,
-        explanation_domain=realized_domain,
+        explanation_domain=explainer.explanation_domain(data_domain),
         transform=getattr(explainer, "transform", None),
     )
 
@@ -498,7 +487,7 @@ def _get_explanation(
             )
         method_targets = [targets] * len(data)
         exp.exp_values = explainer.explain(
-            model, exp, device, method_targets, **exp.explainer_call_params
+            model, data, device, method_targets, **exp.explainer_call_params
         )
         exp.explained_targets = np.asarray(method_targets, dtype=int)
     elif targets == "all" or per_output:
@@ -510,7 +499,7 @@ def _get_explanation(
         exp_values = None
         for ind in range(n_classes):
             relevance = explainer.explain(
-                model, exp, device, [ind] * len(data), **exp.explainer_call_params
+                model, data, device, [ind] * len(data), **exp.explainer_call_params
             )
             if exp_values is None:
                 exp_values = np.empty(
@@ -531,7 +520,7 @@ def _get_explanation(
         # label column already is.
         method_targets = np.asarray(labels).astype(int).tolist()
         exp.exp_values = explainer.explain(
-            model, exp, device, method_targets, **exp.explainer_call_params
+            model, data, device, method_targets, **exp.explainer_call_params
         )
         exp.explained_targets = np.asarray(method_targets, dtype=int)
     else:
@@ -540,7 +529,7 @@ def _get_explanation(
             predict_probs(model, exp.data, batch_size).argmax(axis=1).tolist()
         )
         exp.exp_values = explainer.explain(
-            model, exp, device, method_targets, **exp.explainer_call_params
+            model, data, device, method_targets, **exp.explainer_call_params
         )
         exp.explained_targets = np.asarray(method_targets, dtype=int)
 

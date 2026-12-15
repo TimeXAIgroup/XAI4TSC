@@ -13,7 +13,6 @@ import torch
 from torch import nn
 
 from xai4tsc.xai import SignExplainer, WrapperExplainer
-from xai4tsc.xai._types import Explanation
 from xai4tsc.xai.explain import _get_explanation
 from xai4tsc.xai.feature_attribution import (
     GuidedBackpropagationExplainer,
@@ -33,21 +32,6 @@ class _TinyNet(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.fc(x.flatten(1))
-
-
-def _make_exp(data: np.ndarray) -> Explanation:
-    """Build a minimal Explanation holding *data* for the samples to explain."""
-    n = data.shape[0]
-    return Explanation(
-        explainer="sign",
-        explanation_type="feature_attribution",
-        exp_values=None,
-        data=data,
-        labels=np.zeros(n, dtype=np.int64),
-        encoder=None,
-        indices=np.arange(n),
-        meta=None,
-    )
 
 
 # ── SignExplainer construction ────────────────────────────────────────────────
@@ -79,7 +63,6 @@ def test_sign_rejects_a_base_that_is_not_an_explainer(base):
 def test_sign_equals_raw_gradient_times_sign(mu):
     rng = np.random.default_rng(0)
     data = rng.standard_normal((4, 1, 6)).astype(np.float32)
-    exp = _make_exp(data)
     model = _TinyNet(1, 6, 3).eval()
     targets = [0, 1, 2, 0]
 
@@ -87,8 +70,8 @@ def test_sign_equals_raw_gradient_times_sign(mu):
     base = IntegratedGradientsExplainer(multiply_by_inputs=False)
     sign = SignExplainer(base, mu=mu)
 
-    base_rel = base.explain(model, exp, "cpu", targets)
-    sign_rel = sign.explain(model, exp, "cpu", targets)
+    base_rel = base.explain(model, data, "cpu", targets)
+    sign_rel = sign.explain(model, data, "cpu", targets)
 
     expected = base_rel * np.where(data < mu, -1.0, 1.0).astype(base_rel.dtype)
     assert sign_rel.shape == base_rel.shape == data.shape

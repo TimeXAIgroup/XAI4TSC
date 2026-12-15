@@ -307,9 +307,9 @@ def _recording_explainer(monkeypatch):
     class _Recorder(ExplainerBase):
         explanation_type = "feature_attribution"
 
-        def explain(self, model, exp, device, targets, **kwargs):
+        def explain(self, model, data, device, targets, **kwargs):
             recorded["targets"].append(list(targets))
-            return np.zeros((len(exp.data), 1, 4), dtype=np.float32)
+            return np.zeros((len(data), 1, 4), dtype=np.float32)
 
     monkeypatch.setattr(
         xai_explain, "plot_exp", lambda *args, **kwargs: None, raising=False
@@ -472,8 +472,8 @@ class _ZeroExplainer(ExplainerBase):
 
     explanation_type = "feature_attribution"
 
-    def explain(self, model, exp, device, targets, **kwargs):
-        return np.zeros_like(exp.data)
+    def explain(self, model, data, device, targets, **kwargs):
+        return np.zeros_like(data)
 
 
 @pytest.mark.unit

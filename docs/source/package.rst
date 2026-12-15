@@ -192,7 +192,9 @@ the features the model was given, so it comes out in the data's own domain, and
 Explainers that deliberately change domain (``Frequency``, ``TimeFrequency``,
 ``FreqRISE``, the ``Random_*`` baselines) set
 :attr:`~xai4tsc.xai.ExplainerBase.explains_in_data_domain` to ``False`` and name
-their output instead.
+their output instead. An explainer instance reports its explanation domain before it
+runs, through :meth:`~xai4tsc.xai.ExplainerBase.explanation_domain`; ``FreqRISE``,
+which can produce either, answers from its ``domain`` argument.
 
 Second, which explainers can read the data at all:
 :attr:`~xai4tsc.xai.ExplainerBase.accepts_data_domains` declares the domains an

@@ -354,7 +354,7 @@ class ExtModel(ModelBase):
 class ExtExplainer(ExplainerBase):
     explanation_type = "feature_attribution"
 
-    def explain(self, model, exp, device, targets, **kwargs):
+    def explain(self, model, data, device, targets, **kwargs):
         return None
 
 
@@ -1685,7 +1685,7 @@ def test_a_catch_all_explainer_constructor_needs_the_flag(allow):
         def __init__(self, **kwargs):
             self.seen = kwargs
 
-        def explain(self, model, exp, device, targets, **kwargs):
+        def explain(self, model, data, device, targets, **kwargs):
             return None
 
     issues = ConfigIssues()

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import logging
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 import torch
@@ -40,8 +40,6 @@ IntegrationMethod = Literal[
 ChannelMode = Literal["shared", "per_channel"]
 """Whether TSHAP perturbs a window in all channels at once or per channel."""
 
-if TYPE_CHECKING:
-    from ._types import Explanation
 
 logger = logging.getLogger(__name__)
 
@@ -170,14 +168,14 @@ class OcclusionExplainer(PerturbationExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
-        """Compute occlusion attributions for the samples in *exp*."""
+        """Compute occlusion attributions for the samples in *data*."""
         explainer = Occlusion(model)
-        data_tensor = torch.tensor(exp.data, dtype=torch.float32, device=device)
+        data_tensor = torch.tensor(data, dtype=torch.float32, device=device)
         return (
             explainer.attribute(
                 data_tensor,
@@ -353,13 +351,13 @@ class TSHAPExplainer(PerturbationExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
-        """Compute TSHAP attributions for the samples in *exp*."""
-        data = np.asarray(exp.data, dtype=np.float32)
+        """Compute TSHAP attributions for the samples in *data*."""
+        data = np.asarray(data, dtype=np.float32)
         n_samples, _, n_timesteps = data.shape
         if targets is None:
             targets = (

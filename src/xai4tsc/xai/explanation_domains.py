@@ -31,7 +31,6 @@ from .feature_attribution import (
 )
 
 if TYPE_CHECKING:
-    from ._types import Explanation
     from .base import ExplainerBase
 
 
@@ -74,13 +73,13 @@ class FrequencyExplainer(WrapperExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
         """Run the base method, then map its relevance to the frequency domain."""
-        relevance_time = self._run_base(model, exp, device, targets, **kwargs)
+        relevance_time = self._run_base(model, data, device, targets, **kwargs)
         relevance_freq = self.transform.forward(
             torch.as_tensor(relevance_time, dtype=torch.float32)
         )
@@ -130,13 +129,13 @@ class TimeFrequencyExplainer(WrapperExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
         """Run the base method, then map its relevance to time-frequency space."""
-        relevance_time = self._run_base(model, exp, device, targets, **kwargs)
+        relevance_time = self._run_base(model, data, device, targets, **kwargs)
         relevance_tf = self.transform.forward(
             torch.as_tensor(relevance_time, dtype=torch.float32)
         )

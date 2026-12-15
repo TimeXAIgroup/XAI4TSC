@@ -105,9 +105,9 @@ class _Counting(ExplainerBase):
     def __init__(self):
         self.calls = 0
 
-    def explain(self, model, exp, device, targets, **kwargs):
+    def explain(self, model, data, device, targets, **kwargs):
         self.calls += 1
-        return np.ones(exp.data.shape, np.float32)
+        return np.ones(data.shape, np.float32)
 
 
 @pytest.mark.unit
@@ -152,22 +152,6 @@ def test_closure_accepts_the_device_kwarg_quantus_injects(setup):
     assert np.allclose(
         f(model, exp.data, np.array([0, 1, 0, 1]), device="cpu"), exp.exp_values
     )
-
-
-@pytest.mark.unit
-def test_closure_does_not_mutate_the_explanation(setup):
-    """An explainer may write to the explanation it is handed; the probe absorbs it."""
-    model, exp = setup
-    before_values = exp.exp_values.copy()
-    before_data = exp.data.copy()
-    before_domain = exp.explanation_domain
-
-    other = np.random.default_rng(1).standard_normal((4, 1, 24)).astype(np.float32)
-    QuantusEvaluator._make_explain_func(exp, "cpu")(model, other, np.zeros(4, int))
-
-    assert np.array_equal(exp.exp_values, before_values)
-    assert np.array_equal(exp.data, before_data)
-    assert exp.explanation_domain is before_domain
 
 
 # ── the group predicate ───────────────────────────────────────────────────────
@@ -459,8 +443,8 @@ class _Scaling(ExplainerBase):
 
     explanation_type = "feature_attribution"
 
-    def explain(self, model, exp, device, targets, **kwargs):
-        return np.full(exp.data.shape, float(kwargs.get("scale", 1.0)), np.float32)
+    def explain(self, model, data, device, targets, **kwargs):
+        return np.full(data.shape, float(kwargs.get("scale", 1.0)), np.float32)
 
 
 def _scaled_explanation(call_params):

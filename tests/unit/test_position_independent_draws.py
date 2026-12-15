@@ -12,7 +12,6 @@ import pytest
 from torch import nn
 
 from xai4tsc.utils import STFTransform
-from xai4tsc.xai._types import Explanation
 from xai4tsc.xai.feature_attribution import TSHAPExplainer
 from xai4tsc.xai.freqrise import FreqRISEExplainer
 from xai4tsc.xai.random_baseline import (
@@ -21,20 +20,6 @@ from xai4tsc.xai.random_baseline import (
 )
 
 _N, _T = 70, 32  # more samples than one Quantus chunk of 64
-
-
-def _exp(data):
-    return Explanation(
-        explainer=None,
-        explanation_type="feature_attribution",
-        exp_values=None,
-        data=data,
-        labels=np.zeros(len(data), dtype=np.int64),
-        indices=np.arange(len(data)),
-        encoder=None,
-        meta=None,
-    )
-
 
 _EXPLAINERS = {
     "FreqRISE": lambda: FreqRISEExplainer(
@@ -60,9 +45,7 @@ def test_a_sample_gets_the_same_attribution_at_any_position(name):
     def explain(rows):
         rows = list(rows)
         explainer = _EXPLAINERS[name]()
-        return explainer.explain(
-            model, _exp(data[rows]), "cpu", [targets[i] for i in rows]
-        )
+        return explainer.explain(model, data[rows], "cpu", [targets[i] for i in rows])
 
     full = explain(range(_N))
     for rows in ([0], [65], range(64, _N), [3, 40, 66]):

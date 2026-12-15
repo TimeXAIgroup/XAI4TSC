@@ -13,7 +13,7 @@ the model therefore cannot score perfect stability on a re-explaining metric.
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 import numpy as np
 import torch
@@ -26,9 +26,6 @@ from ..utils.fourier_transforms import (
 )
 from ._types import DataType, Domain
 from .base import PerturbationExplainer
-
-if TYPE_CHECKING:
-    from ._types import Explanation
 
 
 def _uniform_per_sample(
@@ -99,16 +96,14 @@ class RandomFrequencyExplainer(PerturbationExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
         """Return uniform-random relevance shaped like the frequency transform."""
-        frequencies = self.transform.forward(
-            torch.as_tensor(exp.data, dtype=torch.float32)
-        )
-        return _uniform_per_sample(exp.data, tuple(frequencies.shape[1:]), self.seed)
+        frequencies = self.transform.forward(torch.as_tensor(data, dtype=torch.float32))
+        return _uniform_per_sample(data, tuple(frequencies.shape[1:]), self.seed)
 
 
 class RandomTimeFreqExplainer(PerturbationExplainer):
@@ -150,13 +145,13 @@ class RandomTimeFreqExplainer(PerturbationExplainer):
     def explain(
         self,
         model: torch.nn.Module,
-        exp: Explanation,
+        data: np.ndarray,
         device: str | torch.device,
         targets: list | None,
         **kwargs: object,
     ) -> np.ndarray:
         """Return uniform-random relevance shaped like the time-frequency transform."""
         spectrograms = self.transform.forward(
-            torch.as_tensor(exp.data, dtype=torch.float32)
+            torch.as_tensor(data, dtype=torch.float32)
         )
-        return _uniform_per_sample(exp.data, tuple(spectrograms.shape[1:]), self.seed)
+        return _uniform_per_sample(data, tuple(spectrograms.shape[1:]), self.seed)

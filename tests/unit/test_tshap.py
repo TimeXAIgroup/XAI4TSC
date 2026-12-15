@@ -17,7 +17,6 @@ from torch import nn
 
 from xai4tsc.utils.perturbation import baseline_replacement
 from xai4tsc.xai import DataType, is_multi_target
-from xai4tsc.xai._types import Explanation
 from xai4tsc.xai.explain import generate_explanation
 from xai4tsc.xai.feature_attribution import TSHAPExplainer
 
@@ -46,19 +45,6 @@ class _ConstModel(nn.Module):
     def forward(self, x):
         logits = torch.log(torch.tensor([0.3, 0.7], dtype=x.dtype))
         return logits.expand(x.shape[0], 2)
-
-
-def _make_exp(data, encoder=None):
-    return Explanation(
-        explainer="tshap",
-        explanation_type="feature_attribution",
-        exp_values=None,
-        data=data.astype(np.float32),
-        labels=np.zeros(len(data), dtype=int),
-        indices=np.arange(len(data)),
-        encoder=encoder,
-        meta=None,
-    )
 
 
 # ── perturb_func ──────────────────────────────────────────────────────────────
@@ -151,7 +137,7 @@ def test_window_shapley_efficiency():
 def test_constant_model_gives_zero_attribution():
     expl = TSHAPExplainer(perturb_baseline="black", window_length=3, stride=1)
     data = np.random.default_rng(1).standard_normal((2, 1, 12)).astype(np.float32)
-    out = expl.explain(_ConstModel(), _make_exp(data), "cpu", targets=[1, 1])
+    out = expl.explain(_ConstModel(), data, "cpu", targets=[1, 1])
     assert np.allclose(out, 0.0, atol=1e-6)
 
 
@@ -162,7 +148,7 @@ def test_constant_model_gives_zero_attribution():
 def test_output_shape_and_dtype():
     data = np.random.default_rng(2).standard_normal((3, 2, 16)).astype(np.float32)
     expl = TSHAPExplainer(perturb_baseline="black", window_length=4, stride=2)
-    out = expl.explain(_SumModel(), _make_exp(data), "cpu", targets=[1, 1, 1])
+    out = expl.explain(_SumModel(), data, "cpu", targets=[1, 1, 1])
     assert out.shape == (3, 2, 16)
     assert out.dtype == np.float32
 
@@ -207,7 +193,7 @@ def test_shared_mode_broadcasts_across_channels():
     expl = TSHAPExplainer(
         perturb_baseline="black", window_length=3, stride=1, channel_mode="shared"
     )
-    out = expl.explain(_SumModel(), _make_exp(data), "cpu", targets=[1])
+    out = expl.explain(_SumModel(), data, "cpu", targets=[1])
     assert np.allclose(out[0, 0], out[0, 1])
     assert np.allclose(out[0, 0], out[0, 2])
 
@@ -222,7 +208,7 @@ def test_per_channel_mode_resolves_channels():
         channel_mode="per_channel",
     )
     # Only channel 0 drives the prediction → channel 1 gets ~zero attribution.
-    out = expl.explain(_ChannelSumModel(), _make_exp(data), "cpu", targets=[1])
+    out = expl.explain(_ChannelSumModel(), data, "cpu", targets=[1])
     assert out.shape == (1, 2, 12)
     assert np.abs(out[0, 1]).max() < 1e-6
     assert np.abs(out[0, 0]).max() > 1e-6
@@ -243,7 +229,7 @@ def test_roi_sharpens_to_uniform_regions():
     x = np.zeros((1, 1, 15), dtype=np.float32)
     x[0, 0, 5:8] = 3.0
     expl = TSHAPExplainer(perturb_baseline="black", window_length=3, stride=1, roi=True)
-    out = expl.explain(_SumModel(), _make_exp(x[0][None]), "cpu", targets=[1])[0, 0]
+    out = expl.explain(_SumModel(), x[0][None], "cpu", targets=[1])[0, 0]
     assert (np.abs(out) < 1e-9).any()  # zeros outside the region
     nonzero = out[np.abs(out) > 1e-9]
     assert nonzero.size > 0
@@ -256,7 +242,7 @@ def test_roi_no_relevant_windows_returns_zeros():
     # A constant model yields φ ≡ 0, so no window crosses the ROI threshold.
     data = np.random.default_rng(9).standard_normal((1, 1, 14)).astype(np.float32)
     expl = TSHAPExplainer(perturb_baseline="black", window_length=3, stride=1, roi=True)
-    out = expl.explain(_ConstModel(), _make_exp(data), "cpu", targets=[1])
+    out = expl.explain(_ConstModel(), data, "cpu", targets=[1])
     assert out.shape == (1, 1, 14)
     assert np.all(out == 0.0)
 
@@ -271,7 +257,7 @@ def test_roi_per_channel_runs():
         roi=True,
         channel_mode="per_channel",
     )
-    out = expl.explain(_ChannelSumModel(), _make_exp(data), "cpu", targets=[1])
+    out = expl.explain(_ChannelSumModel(), data, "cpu", targets=[1])
     assert out.shape == (1, 2, 14)
     assert np.all(np.isfinite(out))
     # The inert channel stays exactly zero after ROI sharpening.
@@ -286,7 +272,7 @@ def test_single_window_when_length_ge_series():
     # window_length=1.0 (fraction) → one window spanning the whole series.
     data = np.random.default_rng(11).standard_normal((1, 1, 8)).astype(np.float32)
     expl = TSHAPExplainer(perturb_baseline="black", window_length=1.0, stride=1)
-    out = expl.explain(_SumModel(), _make_exp(data), "cpu", targets=[1])
+    out = expl.explain(_SumModel(), data, "cpu", targets=[1])
     assert out.shape == (1, 1, 8)
     assert np.all(np.isfinite(out))
 
@@ -296,7 +282,7 @@ def test_large_stride_still_covers_endpoints():
     # stride larger than the window count must still attribute the final timestep.
     data = np.random.default_rng(12).standard_normal((1, 1, 12)).astype(np.float32)
     expl = TSHAPExplainer(perturb_baseline="black", window_length=3, stride=100)
-    out = expl.explain(_SumModel(), _make_exp(data), "cpu", targets=[1])[0, 0]
+    out = expl.explain(_SumModel(), data, "cpu", targets=[1])[0, 0]
     assert out.shape == (12,)
     assert np.all(np.isfinite(out))
     assert np.abs(out[-1]) > 0  # last timestep is covered, not left at zero
@@ -315,8 +301,8 @@ def test_gaussian_baseline_deterministic_with_seed():
         n_perturb_samples=3,
         seed=42,
     )
-    a = TSHAPExplainer(**kw).explain(_SumModel(), _make_exp(data), "cpu", [1])
-    b = TSHAPExplainer(**kw).explain(_SumModel(), _make_exp(data), "cpu", [1])
+    a = TSHAPExplainer(**kw).explain(_SumModel(), data, "cpu", [1])
+    b = TSHAPExplainer(**kw).explain(_SumModel(), data, "cpu", [1])
     assert np.array_equal(a, b)
 
 
@@ -427,7 +413,7 @@ def test_tshap_explains_a_bare_nn_module():
     data = np.random.randn(2, 1, 16).astype(np.float32)
 
     out = TSHAPExplainer(window_length=0.25, stride=4, perturb_baseline="mean").explain(
-        bare, _make_exp(data), "cpu", targets=[1, 1]
+        bare, data, "cpu", targets=[1, 1]
     )
 
     assert out.shape == data.shape
@@ -441,7 +427,7 @@ def test_tshap_infers_targets_from_a_bare_nn_module():
     data = np.random.randn(2, 1, 16).astype(np.float32)
 
     out = TSHAPExplainer(window_length=0.25, stride=4, perturb_baseline="mean").explain(
-        bare, _make_exp(data), "cpu", targets=None
+        bare, data, "cpu", targets=None
     )
 
     assert out.shape == data.shape
@@ -457,12 +443,10 @@ def test_batch_size_bounds_each_forward_pass_and_keeps_the_result():
     model.register_forward_pre_hook(lambda _m, args: sizes.append(len(args[0])))
     params = {"window_length": 5, "stride": 1, "perturb_baseline": "mean"}
 
-    one_pass = TSHAPExplainer(**params).explain(model, _make_exp(data), "cpu", None)
+    one_pass = TSHAPExplainer(**params).explain(model, data, "cpu", None)
     assert max(sizes) > 7, "the unbatched variants exceed the bound below"
     sizes.clear()
-    batched = TSHAPExplainer(**params, batch_size=7).explain(
-        model, _make_exp(data), "cpu", None
-    )
+    batched = TSHAPExplainer(**params, batch_size=7).explain(model, data, "cpu", None)
 
     assert max(sizes) <= 7
     np.testing.assert_allclose(batched, one_pass, rtol=1e-6)

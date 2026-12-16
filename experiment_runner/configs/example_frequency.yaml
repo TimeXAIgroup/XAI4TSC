@@ -29,9 +29,6 @@ general:
 # The example uses a generated synthetic dataset, a reference can be found in
 # the class documentation.
 data_config:
-  default_settings:
-    train_split: 0.7
-    val_split: 0.15
   datasets:
     - dataset: "Synth_Multilabel_Freq"
       encode: "multihot"            # one output per frequency, not one per combo

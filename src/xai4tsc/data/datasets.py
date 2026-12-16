@@ -1,5 +1,6 @@
 """Dataset classes: ``UcrUeaDataset``, ``LocalDataset``, ``SyntheticDataset``."""
 
+import inspect
 import logging
 import math
 from abc import ABC, abstractmethod
@@ -991,12 +992,12 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
         train_split : float
             Fraction of samples for training. Ignored under
             *use_predefined_splits*, where the partition comes from
-            ``train_ratio``; a value that disagrees with it is reported once.
+            ``train_ratio``; a value set away from the default is reported.
         val_split : float
             Fraction of samples for validation. Ignored under
             *use_predefined_splits*, where it is
-            ``1 - train_ratio - test_ratio``; a value that disagrees with it is
-            reported once.
+            ``1 - train_ratio - test_ratio``; a value set away from the default
+            is reported.
         random_state : int or None
             Seeds the sample restriction only. The partition uses the dataset's
             own ``seed``. Under *use_predefined_splits*, ``max_samples`` is the
@@ -1017,7 +1018,7 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
         stratify : bool
             Stratify the splits by class. Ignored under *use_predefined_splits*,
             where the partition is stratified by class combination by
-            construction.
+            construction; ``False`` is reported.
         use_predefined_splits : bool
             Use this dataset's own partition, the default here because that
             partition is part of the published dataset this generator reproduces
@@ -1047,7 +1048,7 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
             ]
             return self._splits, self._encoder
 
-        self._report_unused_ratios(train_split, val_split)
+        self._report_ignored_split_args(train_split, val_split, stratify)
         rng = resolve_rng(random_state, rng)
 
         self._split_rng = rng
@@ -1111,12 +1112,17 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
             )
         return data
 
-    def _report_unused_ratios(self, train_split: float, val_split: float) -> None:
+    def _report_ignored_split_args(
+        self, train_split: float, val_split: float, stratify: bool
+    ) -> None:
         """
-        Warn when configured split fractions disagree with this dataset's own.
+        Warn when split arguments are set that ``use_predefined_splits`` ignores.
 
         Silently ignoring them would leave a user editing ``train_split`` with no
-        effect and no explanation.
+        effect and no explanation. A value is reported when it differs from
+        :meth:`split`'s default, so a call that sets nothing stays quiet, as
+        :class:`UcrUeaDataset` does. Unlike there, any validation fraction is
+        fine: this partition always yields a validation set.
 
         Parameters
         ----------
@@ -1124,23 +1130,32 @@ class SynthMultilabelFreqDataset(SyntheticDataset):
             The requested training fraction.
         val_split : float
             The requested validation fraction.
+        stratify : bool
+            Whether stratified splitting was requested.
         """
+        defaults = inspect.signature(type(self).split).parameters
+        ignored = [
+            f"{name}={value:.4g}"
+            for name, value in (("train_split", train_split), ("val_split", val_split))
+            if not math.isclose(value, defaults[name].default, abs_tol=1e-9)
+        ]
+        if not stratify:
+            ignored.append("stratify=False")
+        if not ignored:
+            return
         own_val = round(1 - self.train_ratio - self.test_ratio, 10)
-        mismatched = not math.isclose(
-            train_split, self.train_ratio, abs_tol=1e-9
-        ) or not math.isclose(val_split, own_val, abs_tol=1e-9)
-        if mismatched:
-            logger.warning(
-                "'%s' supplies its own partition (train %.4g / test %.4g / val "
-                "%.4g), so train_split=%.4g and val_split=%.4g are ignored. Set "
-                "train_ratio / test_ratio in init_params to change it.",
-                self.name,
-                self.train_ratio,
-                self.test_ratio,
-                own_val,
-                train_split,
-                val_split,
-            )
+        logger.warning(
+            "'%s' uses its own partition under use_predefined_splits=True (train "
+            "%.4g / test %.4g / val %.4g, from the dataset's train_ratio and "
+            "test_ratio), so %s %s ignored. Set use_predefined_splits=False to "
+            "split by these fractions instead.",
+            self.name,
+            self.train_ratio,
+            self.test_ratio,
+            own_val,
+            ", ".join(ignored),
+            "is" if len(ignored) == 1 else "are",
+        )
 
     def _partition(self, labels: np.ndarray) -> list[np.ndarray]:
         """

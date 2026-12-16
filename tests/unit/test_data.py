@@ -1030,6 +1030,22 @@ def test_package_api_generates_and_splits():
 
 
 @pytest.mark.unit
+def test_a_synthetic_split_that_sets_nothing_stays_quiet(caplog):
+    # The defaults 0.8 / 0.1 differ from the dataset's own 0.7 / 0.15, which once
+    # made every plain split() warn about values nobody had chosen.
+    ds = SynthMultilabelFreqDataset(
+        num_samples_per_pattern=8, sample_length=32, frequency_window_length=8
+    )
+    with caplog.at_level("WARNING", logger="xai4tsc.data.datasets"):
+        ds.split(encoder=PowersetLabelEncoder())
+    assert "ignored" not in caplog.text
+    # The dataset's own ratio, set explicitly, is still a value the flag ignores.
+    with caplog.at_level("WARNING", logger="xai4tsc.data.datasets"):
+        ds.split(train_split=0.7, encoder=PowersetLabelEncoder(), stratify=False)
+    assert "train_split=0.7, stratify=False are ignored" in caplog.text
+
+
+@pytest.mark.unit
 def test_configured_split_fractions_are_reported_not_obeyed(caplog):
     """
     A train_split the dataset cannot honour must say so.
@@ -1044,7 +1060,10 @@ def test_configured_split_fractions_are_reported_not_obeyed(caplog):
         splits, _ = ds.split(
             train_split=0.9, val_split=0.05, encoder=PowersetLabelEncoder()
         )
-    assert "supplies its own partition" in caplog.text
+    assert "train_split=0.9, val_split=0.05 are ignored" in caplog.text
+    # The remedy is the package's own flag, not a config key.
+    assert "use_predefined_splits=False" in caplog.text
+    assert "init_params" not in caplog.text
     # The partition is the dataset's own regardless of what was asked for: 0.7 of
     # 64 samples, then the remaining 19 divided in [train, test, val] order.
     assert [len(y) for _, y, _ in splits] == [45, 9, 10]

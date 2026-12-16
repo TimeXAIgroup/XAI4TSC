@@ -1585,7 +1585,6 @@ def _multi_label_config(cache_path: Path, results_rel: str, target: str) -> dict
         "results_rel_path": results_rel,
         "general": {"seed": 7, "reproducible": True, "device": "cpu"},
         "data_config": {
-            "default_settings": {"train_split": 0.7, "val_split": 0.15},
             "datasets": [
                 {
                     "dataset": "Synth_Multilabel_Freq",

@@ -279,6 +279,25 @@ def plot_relevance(
     return save_path
 
 
+def _relevance_limits(relevance: np.ndarray) -> tuple[float, float]:
+    """
+    Colour limits that draw zero relevance as zero.
+
+    Parameters
+    ----------
+    relevance : np.ndarray
+        Real relevance values.
+
+    Returns
+    -------
+    tuple of float
+        ``(-m, m)`` for signed relevance, so zero is a diverging map's midpoint,
+        and ``(0, m)`` otherwise, with ``m`` the largest absolute value.
+    """
+    peak = float(np.max(np.abs(relevance)))
+    return (-peak if np.min(relevance) < 0 else 0.0), peak
+
+
 def add_relevance(
     ax: Axes,
     signal: np.ndarray,
@@ -577,8 +596,7 @@ def plot_relevance_tf(
             f"signal {signal.shape} and relevance {relevance.shape}."
         )
     if vmin is None:
-        peak = float(np.max(np.abs(relevance)))
-        vmin, vmax = (-peak if np.min(relevance) < 0 else 0.0), peak
+        vmin, vmax = _relevance_limits(relevance)
     if vmin < 0:
         relevance_cmap = "bwr"
 

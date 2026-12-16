@@ -18,6 +18,8 @@ import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib.animation import FuncAnimation, PillowWriter
 
+from .plot import _relevance_limits
+
 logger = logging.getLogger(__name__)
 
 
@@ -30,7 +32,9 @@ class _PerturbationAnimation:
     frames : dict
         Per-step frame data with keys ``time`` ``(n_frames, C, T)``, ``coeffs``
         ``(n_frames, C, *F)``, ``relevance`` ``(C, *F)`` and ``prediction``
-        ``(n_frames,)``.
+        ``(n_frames,)``. Real relevance keeps its sign: per channel, signed
+        relevance is drawn on ``bwr`` with zero white, unsigned on ``Reds``
+        from zero; complex relevance is drawn as its magnitude.
     step : int
         Stride over frames (plot every *step*-th step).
     max_frames : int
@@ -40,7 +44,8 @@ class _PerturbationAnimation:
     def __init__(self, frames: dict, step: int = 1, max_frames: int = 300) -> None:
         self.time = np.asarray(frames["time"])
         self.coeffs = np.asarray(frames["coeffs"])
-        self.relevance = np.asarray(frames["relevance"])
+        relevance = np.asarray(frames["relevance"])
+        self.relevance = np.abs(relevance) if np.iscomplexobj(relevance) else relevance
         self.prediction = np.asarray(frames["prediction"])
         self.n_frames = self.time.shape[0]
         self.n_channels = self.time.shape[1]
@@ -56,6 +61,11 @@ class _PerturbationAnimation:
     def _update(self, idx: int) -> None:
         """Update the artists for frame *idx*."""
         raise NotImplementedError
+
+    def _relevance_colours(self, c: int) -> dict:
+        """Return the colour map and limits for channel *c*'s relevance."""
+        vmin, vmax = _relevance_limits(self.relevance[c])
+        return {"cmap": "bwr" if vmin < 0 else "Reds", "vmin": vmin, "vmax": vmax}
 
     def _add_prediction_panel(self, ax: plt.Axes) -> None:
         (self.pred_line,) = ax.plot([], [], linewidth=1.5, color="black")
@@ -112,7 +122,7 @@ class FrequencyPerturbationAnimation(_PerturbationAnimation):
             mag0 = np.abs(self.coeffs[0, c])
             (line_f,) = ax_f.plot(x, mag0, color="black", linewidth=0.8)
             scatter = ax_f.scatter(
-                x, mag0, c=np.abs(self.relevance[c]), cmap="bwr", s=10
+                x, mag0, c=self.relevance[c], s=10, **self._relevance_colours(c)
             )
             ax_f.set_ylim(0, float(np.abs(self.coeffs[:, c]).max()) * 1.05 + 1e-9)
             ax_f.set_ylabel(f"Channel {c + 1}\n|coefficient|")
@@ -156,7 +166,10 @@ class TimeFrequencyPerturbationAnimation(_PerturbationAnimation):
         for c in range(self.n_channels):
             ax_r = self.fig.add_subplot(gs[c, 0])
             ax_r.imshow(
-                np.abs(self.relevance[c]), origin="lower", aspect="auto", cmap="Reds"
+                self.relevance[c],
+                origin="lower",
+                aspect="auto",
+                **self._relevance_colours(c),
             )
             ax_r.set_ylabel(f"Channel {c + 1}\nFrequency")
             if c == 0:

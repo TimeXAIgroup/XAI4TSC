@@ -158,3 +158,49 @@ def test_animate_without_transform_raises(tmp_path):
     exp = _explanation(data, np.abs(data), None)  # and none on the explanation
     with pytest.raises(ValueError, match="requires a domain transform"):
         metric.animate(model, exp, data, np.array([0]), tmp_path / "x.gif")
+
+
+# ── relevance colours: the sign is kept and zero stays zero ───────────────────
+
+
+def _relevance_artists(cls, relevance):
+    """Build an animation's figure and return its relevance artist per channel."""
+    n_steps, channels = 3, relevance.shape[0]
+    frames = {
+        "time": np.zeros((n_steps, channels, 16)),
+        "coeffs": np.ones((n_steps, *relevance.shape)),
+        "relevance": relevance,
+        "prediction": np.linspace(1.0, 0.0, n_steps),
+    }
+    animation = cls(frames)
+    animation._setup()
+    if cls is FrequencyPerturbationAnimation:
+        return animation.freq_scatters
+    # The relevance image is the first panel of each channel's row.
+    return [animation.fig.axes[3 * c].images[0] for c in range(channels)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("cls", "shape"),
+    [
+        (FrequencyPerturbationAnimation, (4,)),
+        (TimeFrequencyPerturbationAnimation, (2, 2)),
+    ],
+    ids=["frequency", "timefrequency"],
+)
+def test_animation_relevance_keeps_its_sign_with_zero_at_the_midpoint(cls, shape):
+    # Before, |r| on autoscaled limits drew [-0.2, 1] as magnitudes 0.2..1, so
+    # the negative bin looked weakly positive and the weakest bin looked negative.
+    signed = np.array([-0.2, 0.0, 0.5, 1.0]).reshape(1, *shape)
+    unsigned = np.array([0.5, 1.0, 1.5, 2.0]).reshape(1, *shape)
+    two_channels = np.concatenate([signed, unsigned])
+
+    signed_artist, unsigned_artist = _relevance_artists(cls, two_channels)
+
+    assert signed_artist.get_clim() == (-1.0, 1.0)
+    assert signed_artist.get_cmap().name == "bwr"
+    assert np.allclose(np.ravel(signed_artist.get_array()), signed.ravel())
+    # Unsigned starts at zero, not at its minimum (0.5 is not drawn as no relevance).
+    assert unsigned_artist.get_clim() == (0.0, 2.0)
+    assert unsigned_artist.get_cmap().name == "Reds"

@@ -224,12 +224,29 @@ train_config:
       optimizer_params: {}  # constructor arguments beyond the learning rate, e.g.
                             #   {momentum: 0.9, nesterov: true} for sgd
       learn_rate: 0.001     # optimizer learning rate
+      scheduler: null       # learning-rate scheduler, stepped once per epoch: null (default,
+                            #   fixed rate), "step", "multistep", "exponential", "cosine",
+                            #   "plateau", or a dotted path to any scheduler class, e.g.
+                            #   "torch.optim.lr_scheduler.OneCycleLR". "plateau" cuts the rate
+                            #   when the monitored value stalls, in the monitor's direction
+                            #   (or the loss's without a val split). A resumed run starts
+                            #   its schedule again.
+      scheduler_params: {}  # constructor arguments beyond the optimizer, e.g.
+                            #   {step_size: 5, gamma: 0.5} for step, {T_max: 20} for cosine
       patience: 3           # epochs without an improvement before early stopping
-      min_delta: 0.005      # how far the monitored loss must fall below its best value
-                            #   to count as an improvement (absolute, not relative;
-                            #   the sign is ignored)
-      save_best: true       # true = keep the best epoch by validation loss (training loss
-                            #   when there is no val split); false = keep the final epoch
+      min_delta: 0.005      # how far the monitored value must move past its best value
+                            #   to count as an improvement (absolute, on the monitor's own
+                            #   scale; the sign is ignored)
+      monitor: null         # what picks the best epoch and stops early: null (default) =
+                            #   the validation loss, or a score on the validation split,
+                            #   higher is better: "auroc" (macro one-vs-rest),
+                            #   "average_precision" (macro), "accuracy", "f1_macro". Classes
+                            #   absent from the val split are left out of the macro scores;
+                            #   multi-hot labels are thresholded at 0.5 for accuracy and F1.
+                            #   Without a val split the training loss is used, with a warning.
+      save_best: true       # true = keep the best epoch by the monitored value (validation
+                            #   loss by default, training loss when there is no val split);
+                            #   false = keep the final epoch
       data_on_device: "auto" # copy the train and val data to the GPU once instead of per
                             #   batch: "auto" does it on CUDA and MPS when the data takes
                             #   less than device_memory_fraction of the free GPU memory,

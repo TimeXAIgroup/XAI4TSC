@@ -1,11 +1,13 @@
 """Unit tests for the loss and optimizer contract of ``ModelBase.train_model``."""
 
 import warnings
+from functools import partial
 
 import numpy as np
 import pytest
 import torch
 from torch import nn, optim
+from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader, TensorDataset
 
 from xai4tsc.models.base import (
@@ -79,22 +81,44 @@ def test_early_stopping_does_not_depend_on_save_best(tmp_path, caplog, save_best
 
 
 @pytest.mark.unit
-def test_min_delta_decides_what_counts_as_an_improvement(tmp_path, caplog):
-    # The best loss starts at 1e6, so a min_delta that large makes even the first
-    # epoch no improvement and training stops one epoch before the default does.
+@pytest.mark.parametrize(("min_delta", "stop"), [(0.05, 5), (0.15, 4)])
+def test_min_delta_decides_what_counts_as_an_improvement(
+    tmp_path, caplog, min_delta, stop
+):
+    # The score falls by 0.1 once, then stays flat: that step is an improvement
+    # under a 0.05 threshold and none under 0.15, so patience counts from it or
+    # from epoch 1.
+    scores = iter([1.0, 0.9, 0.9, 0.9, 0.9, 0.9])
     data, labels = _batch()
     with caplog.at_level("INFO", logger="xai4tsc.models.base"):
         _model(tmp_path).train_model(
             (data, labels),
-            epochs=12,
-            batch_size=8,
+            (data, labels),
+            epochs=6,
             patience=3,
-            learn_rate=0.0,
-            shuffle=False,
-            min_delta=1e6,
+            min_delta=min_delta,
+            monitor=lambda y, p: next(scores),
             save_best=False,
         )
-    assert "Early stopping at epoch 3 (patience=3, min_delta=1e+06)" in caplog.text
+    assert f"Early stopping at epoch {stop} " in caplog.text
+
+
+@pytest.mark.unit
+def test_a_score_far_from_zero_still_counts_as_an_improvement(tmp_path):
+    # A fixed start value of -1e6 would never be beaten by these scores, so
+    # nothing would be kept but the last epoch.
+    scores = iter([-3e6, -2e6, -2.5e6])
+    data, labels = _batch()
+    model = _model(tmp_path)
+    model.train_model(
+        (data, labels),
+        (data, labels),
+        epochs=3,
+        patience=5,
+        monitor=lambda y, p: next(scores),
+        mode="max",
+    )
+    assert model.best_epoch == 2
 
 
 @pytest.mark.unit
@@ -113,6 +137,171 @@ def test_a_negative_min_delta_still_stops_early(tmp_path, caplog):
             save_best=False,
         )
     assert "Early stopping at epoch 4" in caplog.text
+
+
+@pytest.mark.unit
+def test_a_max_monitor_keeps_its_highest_epoch_and_stops_on_its_patience(
+    tmp_path, caplog
+):
+    # The loss falls every epoch; the monitor peaks at epoch 2, so the loss
+    # would keep epoch 6 and the monitor has to keep epoch 2.
+    scores = iter([0.1, 0.5, 0.3, 0.2, 0.4, 0.45])
+    data, labels = _batch()
+    model = _model(tmp_path)
+    with caplog.at_level("INFO", logger="xai4tsc.models.base"):
+        model.train_model(
+            (data, labels),
+            (data, labels),
+            epochs=6,
+            patience=4,
+            min_delta=0.0,
+            monitor=lambda y, p: next(scores),
+            mode="max",
+        )
+    assert "Early stopping at epoch 6" in caplog.text
+    assert "monitor: 0.5000" in caplog.text
+    assert model.best_epoch == 2
+
+
+@pytest.mark.unit
+def test_a_nan_monitor_value_is_reported_once(tmp_path, caplog):
+    data, labels = _batch()
+    with caplog.at_level("WARNING", logger="xai4tsc.models.base"):
+        _model(tmp_path).train_model(
+            (data, labels),
+            (data, labels),
+            monitor=lambda y, p: float("nan"),
+            mode="max",
+            **{**_HP, "epochs": 3},
+        )
+    assert caplog.text.count("The monitor returned NaN") == 1
+
+
+@pytest.mark.unit
+def test_mode_max_without_a_monitor_raises(tmp_path):
+    data, labels = _batch()
+    with pytest.raises(ValueError, match='mode="max" needs a monitor'):
+        _model(tmp_path).train_model((data, labels), mode="max", **_HP)
+    with pytest.raises(ValueError, match="mode must be one of"):
+        _model(tmp_path).train_model((data, labels), mode="maximum", **_HP)
+
+
+@pytest.mark.unit
+def test_a_step_scheduler_changes_the_learning_rate_per_epoch(tmp_path, caplog):
+    data, labels = _batch()
+    with caplog.at_level("INFO", logger="xai4tsc.models.base"):
+        _model(tmp_path).train_model(
+            (data, labels),
+            learn_rate=0.1,
+            scheduler=partial(lr_scheduler.StepLR, step_size=1, gamma=0.5),
+            **{**_HP, "epochs": 3},
+        )
+    assert [
+        r.message.split("lr: ")[1] for r in caplog.records if "lr: " in r.message
+    ] == [
+        "0.1",
+        "0.05",
+        "0.025",
+    ]
+
+
+@pytest.mark.unit
+def test_reduce_on_plateau_is_stepped_with_the_monitored_value(tmp_path):
+    seen = []
+
+    class Recording(lr_scheduler.ReduceLROnPlateau):
+        def step(self, metrics):
+            seen.append(metrics)
+            super().step(metrics)
+
+    scores = iter([0.3, 0.6, 0.7])
+    data, labels = _batch()
+    _model(tmp_path).train_model(
+        (data, labels),
+        (data, labels),
+        monitor=lambda y, p: next(scores),
+        mode="max",
+        scheduler=partial(Recording, mode="max"),
+        **{**_HP, "epochs": 3},
+    )
+    assert seen == [0.3, 0.6, 0.7]
+
+
+@pytest.mark.unit
+def test_a_plateau_scheduler_with_the_other_mode_raises(tmp_path):
+    # Left alone it would cut the rate every time the score improved.
+    data, labels = _batch()
+    with pytest.raises(ValueError, match="ReduceLROnPlateau scheduler has mode='min'"):
+        _model(tmp_path).train_model(
+            (data, labels),
+            (data, labels),
+            monitor=lambda y, p: 0.0,
+            mode="max",
+            scheduler=lr_scheduler.ReduceLROnPlateau,
+            **_HP,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("multi_label", [False, True])
+def test_the_monitor_gets_the_validation_labels_and_probabilities(
+    tmp_path, multi_label
+):
+    # One epoch, so the restored best checkpoint holds the weights the monitor
+    # scored, and predict_probs can reproduce what it was given.
+    seen = []
+    # More than two outputs: the monitor gets every column, unreduced.
+    n_classes = 3 if multi_label else 4
+    data, labels = _batch(n_classes=n_classes, multi_label=multi_label)
+    model = _model(
+        tmp_path,
+        n_classes=n_classes,
+        output_activation="sigmoid" if multi_label else "softmax",
+    )
+    model.train_model(
+        (data, labels),
+        (data, labels),
+        monitor=lambda y, p: seen.append((y, p)) or 0.0,
+        loss_func=nn.BCEWithLogitsLoss() if multi_label else None,
+        **{**_HP, "epochs": 1},
+    )
+    ((y_true, y_score),) = seen
+    np.testing.assert_array_equal(y_true, labels)
+    np.testing.assert_allclose(y_score, predict_probs(model, data), atol=1e-6)
+
+
+@pytest.mark.unit
+def test_without_validation_data_a_monitor_falls_back_to_the_training_loss(
+    tmp_path, caplog
+):
+    # Same flat-loss setup as the save_best test: stops at epoch 4 on the loss.
+    data, labels = _batch()
+    with caplog.at_level("INFO", logger="xai4tsc.models.base"):
+        _model(tmp_path).train_model(
+            (data, labels),
+            epochs=12,
+            patience=3,
+            learn_rate=0.0,
+            shuffle=False,
+            monitor=lambda y, p: pytest.fail("the monitor has nothing to score"),
+            mode="max",
+        )
+    assert "use the training loss instead" in caplog.text
+    assert "monitor:" not in caplog.text
+    assert "Early stopping at epoch 4 on training loss" in caplog.text
+
+
+@pytest.mark.unit
+def test_in_the_fallback_a_max_plateau_scheduler_raises(tmp_path):
+    data, labels = _batch()
+    with pytest.raises(ValueError, match="minimises the training loss"):
+        _model(tmp_path).train_model(
+            (data, labels),
+            monitor=lambda y, p: 0.0,
+            mode="max",
+            scheduler=partial(lr_scheduler.ReduceLROnPlateau, mode="max"),
+            **_HP,
+        )
 
 
 # ── the loss: default, object, and the two compatibility layers ───────────────
@@ -296,7 +485,7 @@ def test_validation_loss_is_the_mean_per_sample_over_a_short_last_batch(tmp_path
     model = _model(tmp_path)
     loss_func = nn.CrossEntropyLoss()
     cpu = torch.device("cpu")
-    got = model._validation_loss(_loader((data, targets), 4, cpu), loss_func, cpu)
+    got, _, _ = model._validation_loss(_loader((data, targets), 4, cpu), loss_func, cpu)
     with torch.no_grad():
         expected = loss_func(model(data), targets).item()
     assert got == pytest.approx(expected, rel=1e-6)

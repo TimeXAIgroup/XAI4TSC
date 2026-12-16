@@ -199,18 +199,20 @@ def test_config_sanity_check_bad_model_raises():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("key", "value", "expected"),
+    ("hyperparams", "expected"),
     [
-        ("loss_func", "FocalLoss", "Unknown loss_func"),
-        ("optimizer", "lion", "Unknown optimizer"),
-        ("loss_params", {"nonsense": 1}, "could not be constructed"),
+        ({"loss_func": "FocalLoss"}, "Unknown loss_func"),
+        ({"optimizer": "lion"}, "Unknown optimizer"),
+        ({"loss_params": {"nonsense": 1}}, "could not be constructed"),
+        ({"scheduler": "steps"}, "Unknown scheduler"),
+        ({"monitor": "auc"}, "Unknown monitor"),
     ],
 )
-def test_config_sanity_check_bad_training_lookup_raises(key, value, expected):
+def test_config_sanity_check_bad_training_lookup_raises(hyperparams, expected):
     # A name the runner cannot resolve has to fail here, before a dataset is
     # downloaded and a model instantiated, not part-way into a training run.
     cfg = _valid_config()
-    cfg["train_config"]["models"] = [{"model": "FCN", "hyperparams": {key: value}}]
+    cfg["train_config"]["models"] = [{"model": "FCN", "hyperparams": hyperparams}]
     cfg = config_resolve(cfg, MASTER_CONFIG)
     with pytest.raises(ValueError, match=expected):
         config_sanity_check(cfg)
@@ -225,6 +227,8 @@ def test_config_sanity_check_accepts_a_dotted_loss_path():
             "hyperparams": {
                 "loss_func": "torch.nn.BCEWithLogitsLoss",
                 "optimizer": "torch.optim.NAdam",
+                "monitor": "AUROC",
+                "scheduler": "plateau",
             },
         }
     ]
@@ -896,14 +900,14 @@ def test_master_hyperparams_match_the_package_defaults():
     signature the runner derives them from. What this adds is coverage of the
     other direction: a key master lists that training would reject.
 
-    The two exceptions are the mappings the runner consumes while building the
-    loss and the optimizer; they are config keys without being parameters, and
-    ``test_defaults.py`` pins that from the other side.
+    The exceptions are the mappings the runner consumes while building the loss,
+    the optimizer and the scheduler; they are config keys without being
+    parameters, and ``test_defaults.py`` pins that from the other side.
     """
     from xai4tsc.models.base import ModelBase
 
     accepted = set(inspect.signature(ModelBase.train_model).parameters)
-    consumed = {"loss_params", "optimizer_params"}
+    consumed = {"loss_params", "optimizer_params", "scheduler_params"}
     master = yaml.safe_load(MASTER_CONFIG.read_text())
     for key in master["train_config"]["default_settings"]["hyperparams"]:
         assert key in accepted or key in consumed, (

@@ -7,12 +7,12 @@ import pytest
 
 from xai4tsc.data.datasets import UcrUeaDataset
 
-_EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "getting_started.py"
+_EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 
-def _load_example():
-    """Import the example by path, without putting examples/ on sys.path."""
-    spec = importlib.util.spec_from_file_location("getting_started", _EXAMPLE)
+def _load_example(name: str = "getting_started"):
+    """Import an example by path, without putting examples/ on sys.path."""
+    spec = importlib.util.spec_from_file_location(name, _EXAMPLES / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -69,3 +69,15 @@ def test_official_splits_warn_about_the_fractions_they_ignore(ucr_dataset_path, 
     # Behaviour is unchanged: the archive partition, and no third split.
     assert len(splits) == 2
     assert [len(y) for _, y, _ in splits] == [50, 150]
+
+
+@pytest.mark.integration
+def test_custom_monitors_example_runs_and_keeps_a_monitored_epoch(tmp_path):
+    best = _load_example("custom_monitors").main(str(tmp_path))
+    # Both runs select on their monitor, not on the loss, and keep a checkpoint.
+    log = (tmp_path / "xai4tsc.log").read_text()
+    assert "monitor: " in log
+    assert "training loss instead" not in log
+    for run in ("validation", "held_out"):
+        assert best[run] >= 1
+        assert (tmp_path / run / f"FCN_epoch_{best[run]}.pt").exists()

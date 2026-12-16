@@ -24,6 +24,7 @@ from sklearn.metrics import (
 )
 from torch import nn, optim
 from torch.optim import Optimizer
+from torch.optim.lr_scheduler import LRScheduler, ReduceLROnPlateau
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, TensorDataset
 
 from .._random import DEFAULT_SEED, resolve_rng
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 DataOnDevice = Literal[True, False, "auto"]
 """Values ``train_model`` accepts for ``data_on_device``."""
+
+MonitorMode = Literal["min", "max"]
+"""Values ``train_model`` accepts for ``mode``."""
 
 
 def _target_tensor(labels: np.ndarray) -> torch.Tensor:
@@ -314,12 +318,27 @@ def predict_probs(
             # Only a copy to CUDA may skip waiting; one back to the CPU could be
             # read before it lands.
             logits = model(x.to(device, non_blocking=device.type == "cuda"))
-            probs.append(
-                torch.sigmoid(logits)
-                if activation == "sigmoid"
-                else F.softmax(logits, dim=1)
-            )
+            probs.append(_activate(logits, activation))
     return torch.cat(probs).cpu().numpy()
+
+
+def _activate(logits: torch.Tensor, activation: OutputActivation) -> torch.Tensor:
+    """
+    Turn logits into probabilities by the model's ``output_activation``.
+
+    Parameters
+    ----------
+    logits : torch.Tensor
+        Raw model output, shape ``(n_samples, n_outputs)``.
+    activation : {"softmax", "sigmoid"}
+        The model's output activation.
+
+    Returns
+    -------
+    torch.Tensor
+        Probabilities of the same shape.
+    """
+    return torch.sigmoid(logits) if activation == "sigmoid" else F.softmax(logits, 1)
 
 
 def _rates(tp: int, tn: int, fp: int, fn: int) -> dict[str, float]:
@@ -791,6 +810,9 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         device_memory_fraction: float = 0.5,
         shuffle: bool = True,
         prng: np.random.Generator | None = None,
+        monitor: Callable[[np.ndarray, np.ndarray], float] | None = None,
+        mode: MonitorMode = "min",
+        scheduler: Callable[[Optimizer], LRScheduler] | None = None,
     ) -> "ModelBase":
         """
         Run the full training loop with early stopping.
@@ -798,7 +820,8 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         Early stopping and best-checkpoint selection monitor **validation** loss
         when *val* is supplied, and fall back to **training** loss otherwise.
         Monitoring validation loss is the correct way to avoid selecting an
-        overfit model.
+        overfit model. A *monitor* replaces the validation loss with a score
+        computed from the validation predictions.
 
         Parameters
         ----------
@@ -827,11 +850,13 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         patience : int
             Epochs without improvement before early stopping, 3 by default.
         min_delta : float
-            How far the monitored loss has to fall below its best value to count
-            as an improvement, ``5e-3`` by default. An absolute difference, not a
-            fraction of the loss; the sign is ignored, so ``-5e-3`` means the same.
+            How far the monitored value has to move past its best value, in the
+            direction *mode* sets, to count as an improvement, ``5e-3`` by
+            default. An absolute difference on the monitored value's own scale,
+            not a fraction of it; the sign is ignored, so ``-5e-3`` means the
+            same.
         save_best : bool
-            Whether to write a checkpoint whenever the monitored loss improves,
+            Whether to write a checkpoint whenever the monitored value improves,
             ``True`` by default.
         loss_func : torch.nn.Module, optional
             The loss, as an object: any module whose call is
@@ -886,6 +911,40 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             Where the orders are drawn from; ``None`` seeds one with
             :data:`~xai4tsc.DEFAULT_SEED`, so two calls train on the same
             orders. Nothing is drawn from the global torch stream.
+        monitor : callable, optional
+            Called as ``monitor(y_true, y_score)`` once per epoch and returning
+            a float that replaces the validation loss for early stopping and
+            best-checkpoint choice. *y_true* are the validation labels as
+            given (class indices or multi-hot rows), *y_score* the validation
+            probabilities of shape ``(n_samples, n_outputs)``, through the
+            model's ``output_activation``, from the same pass that computes the
+            validation loss. A scikit-learn score metric fits as it is for
+            multi-hot labels; for class indices adapt it, e.g.
+            ``partial(roc_auc_score, multi_class="ovr")``, or
+            ``lambda y, p: roc_auc_score(y, p[:, 1])`` for two classes, and
+            take the argmax for a label metric such as F1. To score other data,
+            ignore the arguments and close over this model. The value is logged
+            with each epoch; the training-curve plot stays the loss. Without
+            *val* there is nothing to score: training falls back to the
+            training loss, minimised whatever *mode* says, with a warning.
+            ``None`` (default) monitors the loss.
+        mode : {"min", "max"}
+            Whether a lower (``"min"``, default) or a higher (``"max"``)
+            monitored value is better. The loss is always minimised, so
+            ``"max"`` needs a *monitor*.
+        scheduler : callable, optional
+            A learning-rate scheduler factory, called as
+            ``scheduler(optimizer)`` right after the optimizer is built: a
+            scheduler class taking only the optimizer, or a
+            :func:`functools.partial` of one
+            (``partial(StepLR, step_size=5)``). It is stepped once per epoch;
+            :class:`~torch.optim.lr_scheduler.ReduceLROnPlateau` is stepped with
+            the monitored value and must be built with the direction that is
+            monitored: *mode*, or ``"min"`` when the loss stands in for a
+            monitor. A
+            checkpoint holds only the weights, so a run resumed from one starts
+            its schedule again. ``None`` (default) keeps the learning rate
+            fixed.
 
         *batch_size*, *data_on_device*, *device_memory_fraction*, *shuffle* and
         *prng* shape tuple input only; when every input is a loader, one set
@@ -896,14 +955,43 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         ModelBase
             ``self`` after training (best checkpoint restored).
 
+        Raises
+        ------
+        ValueError
+            If *mode* is not ``"min"`` or ``"max"``, is ``"max"`` without a
+            *monitor*, or a ``ReduceLROnPlateau`` scheduler's mode disagrees
+            with the monitored direction; or if there are no training samples.
+
         Notes
         -----
         The reported epoch loss is the mean loss per sample, each batch's loss
         weighted by its size, and it is read from the device once per epoch.
         """
+        _check_option("mode", mode, MonitorMode)
+        if mode == "max" and monitor is None:
+            raise ValueError(
+                'mode="max" needs a monitor: the loss is always minimised, so it '
+                "would keep the worst epoch."
+            )
         _check_batches("train", train)
         if val is not None:
             _check_batches("val", val)
+        if monitor is not None and val is None:
+            logger.warning(
+                "A monitor was given but there is no validation data to score: "
+                "early stopping and the best checkpoint use the training loss "
+                "instead, minimised whatever mode=%r says, and min_delta applies "
+                "to the loss.",
+                mode,
+            )
+            monitor, mode = None, "min"
+        monitored = (
+            "training loss"
+            if val is None
+            else "validation loss"
+            if monitor is None
+            else "monitor"
+        )
         if not any(isinstance(b, tuple) for b in (train, val)):
             _warn_unused_options(
                 ModelBase.train_model,
@@ -923,6 +1011,17 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             self.device
         )
         optimizer_instance = self._resolve_optimizer(optimizer, learn_rate)
+        scheduler_instance = scheduler and scheduler(optimizer_instance)
+        if isinstance(scheduler_instance, ReduceLROnPlateau) and (
+            scheduler_instance.mode != mode
+        ):
+            direction = "minimises" if mode == "min" else "maximises"
+            raise ValueError(
+                f"The ReduceLROnPlateau scheduler has mode={scheduler_instance.mode!r} "
+                f"but training {direction} the {monitored}, so it would cut the "
+                "learning rate while the monitored value improves. Build it with "
+                f"mode={mode!r}."
+            )
 
         val_data = self._validation_data(val, epochs)
         device = torch.device(self.device or "cpu")
@@ -943,9 +1042,12 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         )
 
         acc_name = "acc"
-        best_loss = 1e6
+        # Infinite, so the first epoch counts whatever scale the monitor has.
+        sign = 1.0 if mode == "min" else -1.0
+        best_value = sign * math.inf
         best_path = None
         cur_patience = 0
+        warned_nan = False
         epoch_losses = []
         epoch_accs = []
         epoch = start_epoch - 1
@@ -989,33 +1091,36 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
             epoch_accs.append(epoch_acc)
 
             # Monitor validation loss when available, else training loss.
-            val_loss = self._validation_loss(val_loader, loss_function, device)
-            monitor_loss = val_loss if val_loss is not None else epoch_loss
+            val_loss, y_true, y_score = self._validation_loss(
+                val_loader, loss_function, device, collect=monitor is not None
+            )
+            value = val_loss if val_loss is not None else epoch_loss
+            message = f"Epoch {epoch + 1:2d}/{final_epoch}  loss: {epoch_loss:.4f}  "
+            message += f"{acc_name}: {epoch_acc:.4f}"
             if val_loss is not None:
-                logger.info(
-                    "Epoch %2d/%d  loss: %.4f  %s: %.4f  val_loss: %.4f",
-                    epoch + 1,
-                    final_epoch,
-                    epoch_loss,
-                    acc_name,
-                    epoch_acc,
-                    val_loss,
-                )
-            else:
-                logger.info(
-                    "Epoch %2d/%d  loss: %.4f  %s: %.4f",
-                    epoch + 1,
-                    final_epoch,
-                    epoch_loss,
-                    acc_name,
-                    epoch_acc,
-                )
+                message += f"  val_loss: {val_loss:.4f}"
+            if monitor is not None:
+                value = float(monitor(y_true, y_score))
+                message += f"  monitor: {value:.4f}"
+                if math.isnan(value) and not warned_nan:
+                    warned_nan = True
+                    logger.warning(
+                        "The monitor returned NaN, which never counts as an "
+                        "improvement; an epoch it scores so is not kept."
+                    )
+            if scheduler_instance is not None:
+                message += f"  lr: {optimizer_instance.param_groups[0]['lr']:.4g}"
+                if isinstance(scheduler_instance, ReduceLROnPlateau):
+                    scheduler_instance.step(value)
+                else:
+                    scheduler_instance.step()
+            logger.info(message)
 
-            # abs(): a negative value would count a worse loss as an improvement.
-            if monitor_loss < (best_loss - abs(min_delta)):
+            # abs(): a negative value would count a worse value as an improvement.
+            if sign * value < sign * best_value - abs(min_delta):
                 cur_patience = 0
                 # Tracked whatever save_best says: patience counts from it.
-                best_loss = monitor_loss
+                best_value = value
                 if save_best:
                     if best_path is not None:
                         best_path.unlink()
@@ -1029,8 +1134,10 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
                 cur_patience += 1
                 if cur_patience == patience:
                     logger.info(
-                        "Early stopping at epoch %d (patience=%d, min_delta=%.4g)",
+                        "Early stopping at epoch %d on %s (patience=%d, "
+                        "min_delta=%.4g)",
                         epoch + 1,
+                        monitored,
                         patience,
                         min_delta,
                     )
@@ -1310,14 +1417,44 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
         )
 
     def _validation_loss(
-        self, loader: DataLoader | None, loss_func: nn.Module, device: torch.device
-    ) -> float | None:
-        """Return the mean loss per sample over *loader*, ``None`` without it."""
+        self,
+        loader: DataLoader | None,
+        loss_func: nn.Module,
+        device: torch.device,
+        collect: bool = False,
+    ) -> tuple[float | None, np.ndarray | None, np.ndarray | None]:
+        """
+        Return the mean validation loss per sample, and the outputs if asked.
+
+        Parameters
+        ----------
+        loader : DataLoader or None
+            The validation batches, or ``None`` when there are none.
+        loss_func : torch.nn.Module
+            The training loss.
+        device : torch.device
+            Where the model runs.
+        collect : bool
+            Whether to also return the labels and the probabilities of the same
+            pass, for a monitor; ``False`` keeps nothing beyond the loss.
+
+        Returns
+        -------
+        tuple
+            ``(loss, y_true, y_score)``; all ``None`` without *loader*, and the
+            last two ``None`` unless *collect*.
+
+        Raises
+        ------
+        ValueError
+            If the loader yields no samples.
+        """
         if loader is None:
-            return None
+            return None, None, None
         self.eval()
         total = torch.zeros((), dtype=_sum_dtype(device), device=device)
         n_samples = 0
+        labels, probs = [], []
         with torch.no_grad():
             for x_batch, y_batch in loader:
                 # A loader may bring float64, which numpy makes by default.
@@ -1325,11 +1462,21 @@ class ModelBase(nn.Module, metaclass=_RecordsInitParams):
                     device, torch.float32, non_blocking=device.type == "cuda"
                 )
                 y_batch = y_batch.to(device, non_blocking=device.type == "cuda")
-                total += loss_func(self(x_batch), y_batch) * len(x_batch)
+                logits = self(x_batch)
+                total += loss_func(logits, y_batch) * len(x_batch)
                 n_samples += len(x_batch)
+                if collect:
+                    labels.append(y_batch)
+                    probs.append(_activate(logits, self.output_activation))
         if n_samples == 0:
             raise ValueError("train_model got a validation loader with no samples.")
-        return total.item() / n_samples
+        if not collect:
+            return total.item() / n_samples, None, None
+        return (
+            total.item() / n_samples,
+            torch.cat(labels).cpu().numpy(),
+            torch.cat(probs).cpu().numpy(),
+        )
 
     # ── Persistence ──────────────────────────────────────────────────────────
 

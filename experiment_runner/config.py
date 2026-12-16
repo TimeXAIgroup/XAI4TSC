@@ -29,8 +29,10 @@ from .lookups import (
     SYNTHETIC_DATASETS,
     build_encoder,
     build_loss,
+    build_monitor,
     build_optimizer,
     build_perturb_func,
+    build_scheduler,
     load_external_components,
     perturb_func_specs,
 )
@@ -1163,7 +1165,7 @@ def _validate_encoders(config: dict, issues: ConfigIssues) -> None:
 
 def _validate_training_lookups(config: dict, issues: ConfigIssues) -> None:
     """
-    Check that each model entry's loss and optimizer can be built.
+    Check that each model entry's loss, optimizer, scheduler and monitor build.
 
     The counterpart to :func:`_validate_encoders`: resolving the names here means
     a misspelling, a retired name or a bad constructor argument fails before a
@@ -1190,11 +1192,16 @@ def _validate_training_lookups(config: dict, issues: ConfigIssues) -> None:
         for build, name_key, params_key in (
             (build_loss, "loss_func", "loss_params"),
             (build_optimizer, "optimizer", "optimizer_params"),
+            (build_scheduler, "scheduler", "scheduler_params"),
         ):
             try:
                 build(hyperparams.get(name_key), hyperparams.get(params_key))
             except ValueError as exc:
                 issues.error(where, str(exc))
+        try:
+            build_monitor(hyperparams.get("monitor"))
+        except ValueError as exc:
+            issues.error(where, str(exc))
 
 
 def _validate_perturb_funcs(config: dict, issues: ConfigIssues) -> None:
@@ -1387,12 +1394,12 @@ def _validate_hyperparams(config: dict, issues: ConfigIssues) -> None:
 
     The block is handed to
     :meth:`~xai4tsc.models.base.ModelBase.train_model` as keyword arguments - all
-    but ``loss_params`` and ``optimizer_params``, which the runner consumes when
-    it builds those two objects - so an unrecognised key raises there. Reporting
-    it here instead names the entry and offers the near-miss, and does so before
-    a dataset is downloaded. It is
-    an error rather than a warning because the keys decide how the model trains:
-    a silently dropped ``epochs`` moves every number the run produces.
+    but ``loss_params``, ``optimizer_params`` and ``scheduler_params``, which the
+    runner consumes when it builds those objects - so an unrecognised key raises
+    there. Reporting it here instead names the entry and offers the near-miss,
+    and does so before a dataset is downloaded. It is an error rather than a
+    warning because the keys decide how the model trains: a silently dropped
+    ``epochs`` moves every number the run produces.
 
     The accepted names come from :func:`~experiment_runner.defaults.hyperparam_names`,
     which derives them from the pointer table, so they cannot drift from the

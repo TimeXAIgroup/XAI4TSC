@@ -148,10 +148,10 @@ def test_unknown_key_is_not_silently_defaulted():
 def test_hyperparam_names_are_derived_from_train_model():
     accepted = set(inspect.signature(ModelBase.train_model).parameters)
     # Everything a `hyperparams` block accepts is a train_model parameter, except
-    # the two mappings the runner consumes when it builds the loss and the
-    # optimizer. Naming them makes a third such key an explicit edit rather than
-    # a quiet weakening of the check.
-    consumed = {"loss_params", "optimizer_params"}
+    # the mappings the runner consumes when it builds the loss, the optimizer
+    # and the scheduler. Naming them makes another such key an explicit edit
+    # rather than a quiet weakening of the check.
+    consumed = {"loss_params", "optimizer_params", "scheduler_params"}
     forwarded = hyperparam_names() - consumed
     assert forwarded <= accepted, (
         f"these hyperparams reach train_model but are not parameters of it: "

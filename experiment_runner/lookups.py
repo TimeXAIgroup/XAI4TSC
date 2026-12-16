@@ -12,16 +12,17 @@ Two kinds of table live here:
   :data:`SYNTHETIC_DATASETS`), copied from the package catalogs and extended with
   the ``source`` components of a config by :func:`load_external_components`,
   which is gated by ``general.allow_external_code``.
-- :class:`Lookup` families (encoder, loss, optimizer, transform): a table plus a
-  dotted-path escape hatch, so a loss that has no table entry still works. A
-  dotted path must resolve to a class of the family's kind before anything is
-  constructed, so a config cannot name an arbitrary callable such as
+- :class:`Lookup` families (encoder, loss, optimizer, scheduler, transform): a
+  table plus a dotted-path escape hatch, so a loss that has no table entry still
+  works. A dotted path must resolve to a class of the family's kind before
+  anything is constructed, so a config cannot name an arbitrary callable such as
   ``os.system``.
 
 Each family then constructs in the way that suits it: an encoder and a transform
 are built with their parameters, a loss with its list parameters as tensors, and
-an optimizer is deferred into a :func:`functools.partial` because it needs
-``model.parameters()``, which only exists inside ``train_model``.
+an optimizer and a scheduler are deferred into a :func:`functools.partial`
+because they need ``model.parameters()`` or the optimizer, which only exist inside
+``train_model``.
 """
 
 import hashlib
@@ -36,11 +37,19 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
+import numpy as np
 import quantus
 import torch
 from quantus.functions import perturb_func as _quantus_perturb
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    f1_score,
+    roc_auc_score,
+)
 from sklearn.preprocessing import LabelEncoder
 from torch import nn, optim
+from torch.optim import lr_scheduler
 
 import xai4tsc
 from xai4tsc.data import MultiHotLabelEncoder, PowersetLabelEncoder
@@ -783,6 +792,182 @@ def build_optimizer(name: str | None, params: dict | None = None) -> Callable | 
     # Returning the bare class when there is nothing to bind keeps the run log
     # and any repr readable.
     return partial(factory, **params) if params else factory
+
+
+# ── learning-rate schedulers ──────────────────────────────────────────────────
+
+SCHEDULERS: dict[str, type[lr_scheduler.LRScheduler]] = {
+    "step": lr_scheduler.StepLR,
+    "multistep": lr_scheduler.MultiStepLR,
+    "exponential": lr_scheduler.ExponentialLR,
+    "cosine": lr_scheduler.CosineAnnealingLR,
+    "plateau": lr_scheduler.ReduceLROnPlateau,
+}
+"""Config name -> scheduler class. Anything else resolves by dotted path."""
+
+_SCHEDULER_LOOKUP = Lookup(
+    table=SCHEDULERS,
+    key="scheduler",
+    label="a scheduler",
+    example="torch.optim.lr_scheduler.OneCycleLR",
+    kind=lr_scheduler.LRScheduler,
+    params_key="scheduler_params",
+)
+
+
+def build_scheduler(
+    name: str | None, params: dict | None = None, mode: str = "min"
+) -> Callable | None:
+    """
+    Return the learning-rate scheduler factory for the config value *name*.
+
+    A scheduler needs the optimizer, which only exists inside
+    :meth:`~xai4tsc.models.base.ModelBase.train_model`, so this returns the class
+    or a :func:`functools.partial` carrying the configured arguments, and the
+    package calls it with the optimizer, as :func:`build_optimizer` does with
+    the parameters.
+
+    A :class:`~torch.optim.lr_scheduler.ReduceLROnPlateau` steps on the
+    monitored value, so it gets *mode* unless *params* set one; ``train_model``
+    raises on a mode set by hand that disagrees.
+
+    Parameters
+    ----------
+    name : str or None
+        A key of :data:`SCHEDULERS` (matched case-insensitively), or a dotted
+        import path to a :class:`torch.optim.lr_scheduler.LRScheduler` subclass.
+        ``None`` returns ``None``: the learning rate stays fixed.
+    params : dict, optional
+        Constructor arguments beyond the optimizer, e.g. ``{"step_size": 5}`` for
+        ``"step"`` or ``{"T_max": 20}`` for ``"cosine"``.
+    mode : {"min", "max"}
+        The direction training monitors: the monitor's, or ``"min"`` for a loss,
+        which includes the training loss a monitor falls back to without
+        validation data.
+
+    Returns
+    -------
+    Callable or None
+        The class, a partial of it, or ``None`` when no name was given.
+
+    Raises
+    ------
+    ValueError
+        If *name* resolves to nothing, or if *params* were given without a *name*
+        to apply them to.
+    """
+    if not _SCHEDULER_LOOKUP.given(name, params):
+        return None
+    factory = _SCHEDULER_LOOKUP.resolve(name)
+    params = dict(params or {})
+    if issubclass(factory, lr_scheduler.ReduceLROnPlateau):
+        params.setdefault("mode", mode)
+    return partial(factory, **params) if params else factory
+
+
+# ── early-stopping monitors ───────────────────────────────────────────────────
+
+
+def _scored_columns(
+    y_true: np.ndarray, y_score: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Return one column per output, keeping only those with both classes present.
+
+    Class indices become one-hot rows, so binary, multiclass and multi-label
+    labels are all scored one column per output. A column that is all one value
+    has nothing to rank: scikit-learn would make the whole macro average NaN, and
+    a NaN never counts as an improvement, so it is left out, as
+    :meth:`~xai4tsc.models.base.ModelBase.evaluate_model` does.
+
+    Parameters
+    ----------
+    y_true : np.ndarray
+        Class indices ``(n,)`` or multi-hot rows ``(n, n_outputs)``.
+    y_score : np.ndarray
+        Probabilities ``(n, n_outputs)``.
+
+    Returns
+    -------
+    tuple of np.ndarray
+        The truth and the probabilities of the scorable columns.
+    """
+    if y_true.ndim == 1:
+        y_true = y_true[:, None] == np.arange(y_score.shape[1])
+    keep = [j for j in range(y_true.shape[1]) if np.unique(y_true[:, j]).size == 2]
+    return y_true[:, keep], y_score[:, keep]
+
+
+def _macro_auroc(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    """Return the macro one-vs-rest AUROC over the scorable columns."""
+    truth, score = _scored_columns(y_true, y_score)
+    return roc_auc_score(truth, score, average="macro") if truth.size else np.nan
+
+
+def _macro_average_precision(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    """Return the macro average precision over the scorable columns."""
+    truth, score = _scored_columns(y_true, y_score)
+    return (
+        average_precision_score(truth, score, average="macro") if truth.size else np.nan
+    )
+
+
+def _predicted(y_true: np.ndarray, y_score: np.ndarray) -> np.ndarray:
+    """
+    Return hard predictions: the argmax for class indices, 0.5 for multi-hot.
+
+    shortcut: a fixed 0.5 threshold for multi-hot labels, until the model
+    carries its own prediction threshold.
+    """
+    return (y_score >= 0.5).astype(int) if y_true.ndim == 2 else y_score.argmax(1)
+
+
+MONITORS: dict[str, tuple[Callable[[np.ndarray, np.ndarray], float], str]] = {
+    "auroc": (_macro_auroc, "max"),
+    "average_precision": (_macro_average_precision, "max"),
+    "accuracy": (lambda y, p: accuracy_score(y, _predicted(y, p)), "max"),
+    "f1_macro": (
+        lambda y, p: f1_score(y, _predicted(y, p), average="macro", zero_division=0),
+        "max",
+    ),
+}
+"""Config name -> ``(monitor(y_true, y_score), mode)`` for ``train_model``."""
+
+
+def build_monitor(
+    name: str | None,
+) -> tuple[Callable[[np.ndarray, np.ndarray], float] | None, str]:
+    """
+    Return the monitor and its direction for the config value *name*.
+
+    The direction belongs to the score, so the config names only the score
+    and the runner passes both to
+    :meth:`~xai4tsc.models.base.ModelBase.train_model`.
+
+    Parameters
+    ----------
+    name : str or None
+        A key of :data:`MONITORS`, matched case-insensitively. ``None`` keeps
+        the validation loss.
+
+    Returns
+    -------
+    tuple
+        ``(monitor, mode)``; ``(None, "min")`` when no name was given.
+
+    Raises
+    ------
+    ValueError
+        If *name* is not a key of :data:`MONITORS`.
+    """
+    if name is None:
+        return None, "min"
+    if not isinstance(name, str) or name.lower() not in MONITORS:
+        raise ValueError(
+            f"Unknown monitor: {name!r}. Available: {sorted(MONITORS)}, or null "
+            "for the validation loss."
+        )
+    return MONITORS[name.lower()]
 
 
 # ── transforms ────────────────────────────────────────────────────────────────

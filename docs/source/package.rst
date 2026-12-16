@@ -28,6 +28,18 @@ Example
 .. literalinclude:: ../../examples/getting_started.py
    :language: python
 
+Choosing the best epoch by a score
+----------------------------------
+
+By default, early stopping and the kept checkpoint follow the validation loss.
+``train_model(monitor=..., mode="max")`` follows a score of the validation
+predictions instead, such as macro AUROC. The example below shows how to adapt
+scikit-learn metrics to the monitor's arguments for binary, multiclass and
+multi-label data, and how to score data outside the validation split.
+
+.. literalinclude:: ../../examples/custom_monitors.py
+   :language: python
+
 API Reference
 -------------
 

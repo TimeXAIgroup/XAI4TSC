@@ -99,6 +99,12 @@ _RUNNER_OWNED: frozenset[tuple[str, str]] = frozenset(
         ("train_config", "hyperparams.loss_params"),
         ("train_config", "hyperparams.optimizer"),
         ("train_config", "hyperparams.optimizer_params"),
+        # Same for the scheduler, whose default None keeps the rate fixed.
+        ("train_config", "hyperparams.scheduler"),
+        ("train_config", "hyperparams.scheduler_params"),
+        # A monitor is a function in the package signature; the runner maps the
+        # name to one and sets `mode` from it, so `mode` is no config key.
+        ("train_config", "hyperparams.monitor"),
         # Which of `indices` / `count` applies is a runner dispatch, and the
         # indices in master are a placeholder: an entry selecting by index has to
         # supply its own, which config validation requires.
@@ -172,11 +178,11 @@ def hyperparam_names() -> frozenset[str]:
     hyperparameter to :meth:`~xai4tsc.models.base.ModelBase.train_model` and the
     table is enough to make it configurable.
 
-    Both tables, not just the package-backed one: ``loss_func`` and ``optimizer``
-    name library objects the runner builds, and ``loss_params`` /
-    ``optimizer_params`` are consumed by the runner and never reach
+    Both tables, not just the package-backed one: ``loss_func``, ``optimizer``
+    and ``scheduler`` name library objects the runner builds, and their
+    ``*_params`` mappings are consumed by the runner and never reach
     ``train_model`` at all. Deriving from ``_PACKAGE_BACKED`` alone would make
-    all four "not a training parameter" in config validation.
+    all six "not a training parameter" in config validation.
 
     Returns
     -------

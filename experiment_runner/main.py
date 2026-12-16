@@ -62,7 +62,9 @@ from .lookups import (
     SYNTHETIC_DATASETS,
     build_encoder,
     build_loss,
+    build_monitor,
     build_optimizer,
+    build_scheduler,
 )
 from .seeding import boundary_seed, seed_globals, use_deterministic_kernels
 from .utils import (
@@ -404,10 +406,10 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                         )
                         # Train the model (validation drives early stopping
                         # when a val split is present)
-                        # The package takes the loss object and an optimizer
-                        # factory; the names and their constructor arguments are
-                        # the runner's, so they are resolved here. The two
-                        # `*_params` mappings are consumed, not forwarded.
+                        # The package takes the loss object and optimizer and
+                        # scheduler factories; the names and their constructor
+                        # arguments are the runner's, so they are resolved here.
+                        # The `*_params` mappings are consumed, not forwarded.
                         hyperparams = dict(model_config["hyperparams"])
                         hyperparams["loss_func"] = build_loss(
                             hyperparams.get("loss_func"),
@@ -416,6 +418,16 @@ def _run(config: dict, issues: ConfigIssues) -> int:
                         hyperparams["optimizer"] = build_optimizer(
                             hyperparams.get("optimizer"),
                             hyperparams.pop("optimizer_params", None),
+                        )
+                        hyperparams["monitor"], hyperparams["mode"] = build_monitor(
+                            hyperparams.get("monitor")
+                        )
+                        # Without a val split the monitor falls back to the
+                        # training loss, so a plateau scheduler minimises.
+                        hyperparams["scheduler"] = build_scheduler(
+                            hyperparams.get("scheduler"),
+                            hyperparams.pop("scheduler_params", None),
+                            hyperparams["mode"] if val_data is not None else "min",
                         )
                         # Its own named seed, logged for replay like the split
                         # and sample seeds.

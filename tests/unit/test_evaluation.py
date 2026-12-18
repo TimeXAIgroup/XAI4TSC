@@ -5,6 +5,7 @@ from functools import partial
 import numpy as np
 import pytest
 import quantus as q
+import torch
 from quantus.functions.perturb_func import batch_baseline_replacement_by_indices
 from sklearn.preprocessing import LabelEncoder
 
@@ -177,3 +178,47 @@ def test_perturb_func_kwargs_given_by_the_user_win():
     )
     assert bound.keywords["shape"] == (30,)
     assert bound.keywords["per_channel"] is False
+
+
+# ── seed and the global streams ───────────────────────────────────────────────
+
+
+class _GlobalDraw(q.Sparseness):
+    """A metric that draws from numpy's and torch's global streams, as Quantus does."""
+
+    def __call__(self, **kwargs):
+        return np.random.random(), torch.rand(()).item()
+
+
+def _global_draw(seed):
+    return QuantusEvaluator(_GlobalDraw, disable_warnings=True).evaluate(
+        None,
+        _draw_exp(),
+        np.zeros((2, 3, 10), np.float32),
+        np.zeros(2, int),
+        seed=seed,
+    )
+
+
+def _draw_exp():
+    return Explanation(
+        explainer=None,
+        explanation_type="feature_attribution",
+        exp_values=np.ones((2, 3, 10), np.float32),
+        labels=None,
+        indices=np.arange(2),
+        encoder=None,
+        meta={},
+    )
+
+
+@pytest.mark.unit
+def test_seed_replays_a_global_draw_and_leaves_the_caller_streams_alone():
+    np_before, torch_before = np.random.get_state(), torch.get_rng_state()
+    first = _global_draw(seed=5)
+    assert _global_draw(seed=5) == first
+    assert _global_draw(seed=6) != first
+    assert _global_draw(seed=5 + 2**32) == first  # beyond numpy's 32-bit range
+    after = np.random.get_state()
+    assert np.array_equal(after[1], np_before[1]) and after[2] == np_before[2]
+    assert torch.equal(torch.get_rng_state(), torch_before)

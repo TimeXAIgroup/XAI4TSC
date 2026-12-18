@@ -162,10 +162,12 @@ def evaluate(
     device : str
         Compute device.
     seed : int or None
-        Seed for a metric that randomises something of its own, such as the MPRT
-        family's weight randomisation. Forwarded to the evaluator, which offers it
-        only to a backend that declares a ``seed``; the rest ignore it. A seed in
-        the evaluator's constructor params or in *call_params* takes precedence.
+        Makes a random metric's score repeat. Forwarded to the evaluator: a
+        :class:`~xai4tsc.evaluation.base.QuantusEvaluator` runs the metric with the
+        global numpy and torch streams seeded with it and restores them afterwards;
+        evaluators that cannot use it ignore it. A seed in *call_params* takes
+        precedence, and a seed in the evaluator's constructor params wins for a
+        metric that declares one.
 
     Returns
     -------

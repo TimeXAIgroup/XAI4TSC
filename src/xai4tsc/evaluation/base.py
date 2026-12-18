@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import quantus as q
+import torch
 
 from .._random import resolve_rng
 from ..models.base import predict_probs
@@ -336,10 +337,16 @@ class QuantusEvaluator(EvaluatorBase):
             channel-last inputs. Left to Quantus it is guessed from the shape, and
             the guess is wrong for an input with more channels than timesteps.
         seed : int or None
-            Seed for the metrics that randomise something of their own (the MPRT
-            family's weight randomisation, Random Logit's class draw). Offered
-            only to the metrics that declare a ``seed``, since the others raise on
-            an argument they do not name. A seed in ``metric_class_params`` wins.
+            Makes a random metric's score repeat. Most Quantus metrics draw from
+            numpy's global stream and take no seed (the noise of Avg-Sensitivity,
+            Faithfulness Correlation's subsets), so the call runs with numpy's and
+            torch's global streams seeded with it (modulo ``2**32``, numpy's
+            limit), and both are restored afterwards, torch's on every device:
+            the caller's streams are where they were before. ``None``
+            leaves the global streams alone, so the metric draws from them as they
+            are. It is also offered to the metrics that declare a ``seed`` (the
+            MPRT family, Random Logit), since the others raise on an argument they
+            do not name; a seed in ``metric_class_params`` wins there.
             It also seeds the ``rng`` bound into a configured ``perturb_func`` that
             names one; ``None`` then draws from OS entropy, as
             :func:`~xai4tsc.resolve_rng` does. With ``shape`` (the per-sample shape
@@ -468,14 +475,33 @@ class QuantusEvaluator(EvaluatorBase):
             # elements — and would score 0, pulling the mean down like a result.
             x_batch, y_batch, a_batch = x_batch[keep], y_batch[keep], a_batch[keep]
 
-        return metric(
-            model=model,
-            x_batch=x_batch,
-            y_batch=y_batch,
-            a_batch=a_batch,
-            device=device,
-            **filtered_call,
-        )
+        def run() -> float | np.ndarray:
+            return metric(
+                model=model,
+                x_batch=x_batch,
+                y_batch=y_batch,
+                a_batch=a_batch,
+                device=device,
+                **filtered_call,
+            )
+
+        if seed is None:
+            return run()
+        # Quantus draws from numpy's global stream and takes no seed for most
+        # metrics, so seed the globals for the call and give the caller theirs back.
+        # numpy takes only 32-bit seeds; a seed already in range is unchanged.
+        seed = seed % 2**32
+        np_state = np.random.get_state()
+        try:
+            # torch.manual_seed seeds every device, so every device is restored;
+            # naming them keeps torch from warning on a multi-GPU machine.
+            devices = range(torch.accelerator.device_count())
+            with torch.random.fork_rng(devices=devices):
+                np.random.seed(seed)
+                torch.manual_seed(seed)
+                return run()
+        finally:
+            np.random.set_state(np_state)
 
     def _ground_truth_batch(
         self, explanation: Explanation, data: np.ndarray

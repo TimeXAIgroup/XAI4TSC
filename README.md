@@ -1,6 +1,6 @@
 ![XAI4TSC](docs/source/_static/xai4tsc_wide.png)
 
-![Python version](https://img.shields.io/badge/python-3.12%20%7C%203.13%20-blue.svg)
+![Python version](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20-blue.svg)
 [![PyPI version](https://badge.fury.io/py/xai4tsc.svg)](https://badge.fury.io/py/xai4tsc)
 [![Documentation](https://github.com/TimeXAIgroup/XAI4TSC/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/TimeXAIgroup/XAI4TSC/actions/workflows/docs.yml)
 
@@ -20,7 +20,7 @@ The documentation can be found here: https://timexaigroup.github.io/XAI4TSC/
 
 ### Standalone (experiment runner)
 
-We use [uv](https://docs.astral.sh/uv/) for package management. It installs a matching Python (3.12 or 3.13) if needed:
+We use [uv](https://docs.astral.sh/uv/) for package management. It installs a matching Python (3.12 to 3.14) if needed:
 
 ```bash
 git clone https://github.com/TimeXAI-group/XAI4TSC.git
@@ -29,7 +29,7 @@ uv sync --group runner        # creates .venv from uv.lock
 source .venv/bin/activate
 ```
 
-Without uv, `pip install -e . --group runner` (pip 25.1 or newer) in a Python 3.12 or 3.13 environment installs the same version ranges, without the lockfile.
+Without uv, `pip install -e . --group runner` (pip 25.1 or newer) in a Python 3.12 to 3.14 environment installs the same version ranges, without the lockfile.
 
 ### Package only
 

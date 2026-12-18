@@ -37,8 +37,12 @@ jobs:
         run: ruff format --check src/ experiment_runner/ tests/ examples/
 
   unit:
-    name: Unit tests + coverage
+    name: Unit tests + coverage (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,7 +50,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
           enable-cache: true
 
       # --locked fails when uv.lock is out of date with pyproject.toml.
@@ -59,8 +63,9 @@ jobs:
           --cov=xai4tsc --cov=experiment_runner
           --cov-report=term-missing --cov-report=xml
 
+      # One report is enough, and two uploads under one name would collide.
       - name: Upload coverage report
-        if: always()
+        if: always() && matrix.python == '3.13'
         uses: actions/upload-artifact@v4
         with:
           name: coverage-xml
